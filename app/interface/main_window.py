@@ -120,8 +120,8 @@ class MainWindow(QMainWindow):
         history: HistoryPage = self._pages["history"]  # type: ignore[assignment]
         settings: SettingsPage = self._pages["settings"]  # type: ignore[assignment]
 
-        chat.voice_mode_requested.connect(lambda: self.show_page("voice"))
-        voice.chat_requested.connect(lambda: self.show_page("chat"))
+        chat.voice_mode_requested.connect(self._show_voice_page)
+        voice.chat_requested.connect(self._show_chat_page)
         history.open_requested.connect(self._open_conversation)
         history.new_conversation_requested.connect(self._new_conversation)
         settings.theme_requested.connect(self._set_theme_mode)
@@ -179,6 +179,12 @@ class MainWindow(QMainWindow):
         chat.load_conversation(conversation_id)
         self.show_page("chat")
 
+    def _show_voice_page(self) -> None:
+        self.show_page("voice")
+
+    def _show_chat_page(self) -> None:
+        self.show_page("chat")
+
     # ----------------------------------------------------------------- theme
     def _toggle_theme(self) -> None:
         new_mode = "light" if self._theme.mode == "dark" else "dark"
@@ -200,8 +206,12 @@ class MainWindow(QMainWindow):
     def _fade_in_stack(self) -> None:
         if not self.isVisible():
             return
-        if self._fade_anim is not None:
-            self._fade_anim.stop()
+        previous = self._fade_anim
+        self._fade_anim = None
+        if previous is not None:
+            # A finished animation deletes itself; drop it before a new fade.
+            previous.stop()
+            previous.deleteLater()
         effect = QGraphicsOpacityEffect(self._stack)
         effect.setOpacity(0.0)
         self._stack.setGraphicsEffect(effect)
@@ -217,6 +227,9 @@ class MainWindow(QMainWindow):
                 e.setOpacity(float(value))
 
         def on_finished(e=effect, a=anim) -> None:
+            # The animation is deleted here, so forget the Python reference too.
+            if self._fade_anim is a:
+                self._fade_anim = None
             if self._stack.graphicsEffect() is e:
                 self._stack.setGraphicsEffect(None)
             a.deleteLater()

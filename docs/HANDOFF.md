@@ -9,7 +9,7 @@
 **Stage 0, 1 and 2 are complete.** The desktop app now launches (`main.py` →
 `app.interface.main_window.run()`), with all pages, components, themes, icons,
 dialogs and shortcuts working against an **in-memory mock store** and a
-**simulated streaming demo reply**. Tests: 25 passing.
+**simulated streaming demo reply**. Tests: 26 passing.
 
 **Next task: Stage 3 — Existing voice integration** (see `docs/TASKS.md` and
 `docs/ARCHITECTURE.md`). Stage 3 is the first stage that touches real audio,
@@ -64,7 +64,7 @@ All UI code lives under `app/interface/` (no AI/audio/DB imports there):
 
 ## Verified in Stage 2
 
-- `.\venv\Scripts\python.exe -m pytest -q` → **25 passed** (7 config + 18 UI
+- `.\venv\Scripts\python.exe -m pytest -q` → **26 passed** (7 config + 19 UI
   smoke in `tests/unit/test_ui_smoke.py`), ~16–19 s. Details in `TESTING.md`.
 - `compileall` clean; `main.py` launched headless and stayed alive.
 - Real Windows-platform screenshots reviewed for every page in dark + light,
@@ -110,6 +110,13 @@ git log --oneline -5
   chat bubbles after "New conversation") and raises `RuntimeError` on the next
   theme switch. Always use a bound method on the QObject widget — Qt then
   auto-disconnects. All current connections follow this rule; keep it that way.
+- **Page-fade animation (`MainWindow._fade_in_stack`):** the
+  `QVariantAnimation` deletes itself in `on_finished`; `_fade_anim` must be
+  cleared there and a still-running fade released before starting a new one
+  (otherwise the next page switch touched a deleted C++ object — caught during
+  the first live click-through, fixed, regression test added). Because tests
+  mostly call `show_page(..., animate=False)`, exercise animated switches in
+  tests when touching this code.
 - **Word-wrapped `QLabel` clipping:** adding a wrapped label to a layout with an
   alignment flag (or stretching it with only a `maximumWidth`) can allocate
   height for fewer lines than rendered. Current fix: give the label a sensible

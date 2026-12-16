@@ -53,11 +53,11 @@ speaker playback, barge-in echo behaviour, real window rendering on the desktop.
 
 ## Stage 2 verification record (2026-12-17)
 
-### Automated — `tests/unit/test_ui_smoke.py` (18 tests)
+### Automated — `tests/unit/test_ui_smoke.py` (19 tests)
 
 Run with `.\venv\Scripts\python.exe -m pytest -q` (the module sets
 `QT_QPA_PLATFORM=offscreen` before importing PySide6; no pytest-qt needed).
-**Result: 25 passed total** (7 config + 18 UI smoke, ~16–19 s).
+**Result: 26 passed total** (7 config + 19 UI smoke, ~16–19 s).
 
 Covered:
 
@@ -114,6 +114,15 @@ Issues found and fixed during review (all re-checked):
 6. Deleted `MessageBubble`s kept lambda slots on `ThemeManager` and raised
    `RuntimeError` after a later theme switch → all theme connections now use
    bound methods of QObject widgets (auto-disconnected by Qt).
+7. **Found during the first live click-through:** the second animated page
+   switch raised `RuntimeError` (`QVariantAnimation already deleted`) because
+   the page-fade animation deletes itself on finish while `MainWindow` kept the
+   reference (`_fade_anim`), so `_fade_anim.stop()` touched a dead object. The
+   error was invisible in the window (it merely skipped the fade) and only
+   surfaced in the console log. Fixed: the reference is cleared when the fade
+   finishes and any running fade is stopped/released before a new one starts;
+   page-switch signal lambdas replaced with bound methods. Regression test
+   `test_repeated_animated_page_switches` covers repeated and rapid switches.
 
 Other checks: `compileall` clean; `main.py` launched headless and stayed alive
 for 4 s (event loop running) before being stopped. Fresh-process timing: window

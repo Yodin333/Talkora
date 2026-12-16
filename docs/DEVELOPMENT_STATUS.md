@@ -35,7 +35,7 @@ mock data", "Demo data", "Settings preview").
 | `app/interface/style_utils.py` | `repolish`, `clear_layout`, `set_chip` helpers |
 | `assets/icons/` | 27 line SVG icons (`currentColor` stroke; static `chevron-down.svg`, `check-white.svg`) |
 | `assets/sounds/` | Still empty (`.gitkeep`) |
-| `tests/unit/` | `test_config.py` (7) + `test_ui_smoke.py` (18) = **25 passing** |
+| `tests/unit/` | `test_config.py` (7) + `test_ui_smoke.py` (19) = **26 passing** |
 | Other `app/*` packages | `app/ai`, `app/voice`, `app/storage`, `app/core` (except config) still docstring-only |
 | Original prototypes | Untouched (read-only references) |
 | `.env` | Still intentionally **not** created in the project; live Groq needs it from Stage 3 |
@@ -89,7 +89,7 @@ mock data", "Demo data", "Settings preview").
 
 ## Verification (Stage 2, 2026-12-17)
 
-- `.\venv\Scripts\python.exe -m pytest -q` → **25 passed** (~16–19 s), all
+- `.\venv\Scripts\python.exe -m pytest -q` → **26 passed** (~16–19 s), all
   headless via `QT_QPA_PLATFORM=offscreen` (set inside the test module).
 - `compileall` clean for `app`, `tests`, `main.py`.
 - `main.py` launched headless (offscreen) and stayed alive (window/event loop

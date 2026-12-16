@@ -150,6 +150,30 @@ def test_theme_switch_after_bubbles_deleted(window, qt_app):
     assert window.theme_manager().mode == "dark"
 
 
+def test_repeated_animated_page_switches(window, qt_app):
+    """Regression: the page-fade animation deletes itself; later switches must not touch it."""
+    import sys
+
+    errors: list = []
+    old_hook = sys.excepthook
+    sys.excepthook = lambda *args: errors.append(args)
+    try:
+        window.show_page("voice")
+        assert wait_until(lambda: window._fade_anim is None, 1500)
+        window.show_page("memory")
+        assert wait_until(lambda: window._fade_anim is None, 1500)
+        # Rapid switching while a fade is still running must also be safe.
+        window.show_page("history")
+        window.show_page("activity")
+        assert wait_until(lambda: window._fade_anim is None, 1500)
+        qt_app.processEvents()
+    finally:
+        sys.excepthook = old_hook
+    assert errors == []
+    assert window.current_page_key() == "activity"
+    assert window._stack.graphicsEffect() is None
+
+
 # ----------------------------------------------------------------------- chat
 def test_chat_initial_mock_conversation(window, qt_app):
     chat = window.chat_page()

@@ -24,9 +24,13 @@ versions follow [Semantic Versioning](https://semver.org/).
   Activity (sample timing cards, model status, recent errors) and Settings
   (General, AI, Voice, Performance, Privacy; live theme + memory toggle and
   clear-history, other controls marked as placeholders).
-- Added 18 headless Qt smoke tests (`tests/unit/test_ui_smoke.py`); total suite
-  is 25 passing. Verified Japanese/Nepali/English text rendering and layouts in
+- Added 19 headless Qt smoke tests (`tests/unit/test_ui_smoke.py`); total suite
+  is 26 passing. Verified Japanese/Nepali/English text rendering and layouts in
   dark and light themes on the real Windows platform plugin.
+- Fixed a page-fade crash found during the first live click-through: the second
+  animated page switch touched a deleted animation object and logged a
+  `RuntimeError` (fade silently skipped). The fade reference is now cleared on
+  finish, and the voice/chat page-switch signals use bound methods.
 - No AI, microphone, speech or database features are connected yet (Stage 3+).
 
 ### Added — 2026-12-17 (Stage 0 + Stage 1)
