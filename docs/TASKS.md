@@ -25,22 +25,22 @@ Update after every meaningful work session.
 - [x] Initialize Git and commit Stage 1
 - [x] Record handoff and next steps
 
-## Stage 2 — Desktop UI (next)
+## Stage 2 — Desktop UI ✅
 
-- [ ] Theme system: dark (default) + light tokens and QSS (`app/interface/themes/`)
-- [ ] `main_window.py`: shell, sidebar navigation, top bar, stacked pages, window sizing
-- [ ] Reusable components: `MessageBubble`, `ChatComposer`, `StatusPill`, `EmptyState`, `ConfirmDialog`, `NavItem`, `Waveform` widget
-- [ ] Chat page with static/mock messages: user/assistant styling, timestamps, copy, retry, stop, text input, mic + voice buttons
-- [ ] Voice mode page: animated waveform, all state indicators, mute, current language/voice, stop speaking
-- [ ] Chat history page: list, search box, rename/delete UI (wired to mock history until Stage 6)
-- [ ] Memory page: list, edit/delete, memory-enabled toggle UI
-- [ ] Activity page: timing cards, model status, RAM/CPU placeholders wired to metrics later
-- [ ] Settings page shell with sections: General, AI, Voice, Performance, Privacy
-- [ ] Keyboard shortcuts and focus states; light/dark switch
-- [ ] Verify UI stays responsive, animations are lightweight, Japanese/Nepali text renders
-- [ ] UI smoke test / screenshot review, docs updated
+- [x] Theme system: dark (default) + light tokens and QSS (`app/interface/themes/`)
+- [x] `main_window.py`: shell, sidebar navigation, top bar, stacked pages, window sizing
+- [x] Reusable components: `MessageBubble`, `ChatComposer`, `StatusPill`, `EmptyState`, `ConfirmDialog`, `NavItem`, `Waveform` widget (+ `ToggleSwitch`, `BrandMark`, `TopBar`, `Sidebar`, `TextInputDialog`)
+- [x] Chat page with static/mock messages: user/assistant styling, timestamps, copy, retry, stop, text input, mic + voice buttons
+- [x] Voice mode page: animated waveform, all 10 state indicators, mute, current language/voice, stop speaking
+- [x] Chat history page: list, search box, rename/delete UI (wired to mock history until Stage 6)
+- [x] Memory page: list, edit/delete, memory-enabled toggle UI
+- [x] Activity page: timing cards, model status, RAM/CPU placeholders wired to metrics later
+- [x] Settings page shell with sections: General, AI, Voice, Performance, Privacy
+- [x] Keyboard shortcuts and focus states; light/dark switch
+- [x] Verify UI stays responsive, animations are lightweight, Japanese/Nepali text renders
+- [x] UI smoke test / screenshot review (18 Qt smoke tests + real Windows-platform dark/light review), docs updated
 
-## Stage 3 — Existing voice integration
+## Stage 3 — Existing voice integration (next)
 
 - [ ] Port microphone capture (16 kHz mono float32, 512-frame blocks, bounded queue)
 - [ ] Port Silero VAD (threshold, pre-roll, silence timeout, min speech, reset-safe)

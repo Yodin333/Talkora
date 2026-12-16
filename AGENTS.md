@@ -20,7 +20,8 @@ needed to continue belongs in this repository.
   folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stage 0 + Stage 1 complete. **Stage 2 (desktop UI) is next.**
+- **Status:** Stage 0, 1 and 2 complete (desktop UI preview with mock data).
+  **Stage 3 (existing voice integration) is next.**
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
   `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.
@@ -110,10 +111,12 @@ branch) when safe. Git identity is configured globally on this machine.
 
 ## Current next step
 
-**Stage 2 — Desktop UI** (see `docs/TASKS.md`): theme system, main window shell,
-sidebar navigation, chat page, voice mode page, history/memory/activity/settings
-page shells, reusable components. Do not start Stage 3+ voice integration until
-the Stage 2 structure is reviewed.
+**Stage 3 — Existing voice integration** (see `docs/TASKS.md` and
+`docs/HANDOFF.md`): port microphone capture, Silero VAD, Faster-Whisper, Groq
+provider, Kokoro persistent worker and `AudioManager` into PySide6-free
+packages, then connect them to the Stage 2 UI through a Qt adapter. Stage 2
+(desktop UI preview, mock data) is complete; check with the user before
+replacing the preview/demo data with live engine state.
 
 ## Known gotchas
 
@@ -126,3 +129,11 @@ the Stage 2 structure is reviewed.
 - Torch in `venv/` is CPU-only (`2.15.0+cpu`); target hardware has no discrete GPU.
 - `venv/` already includes `PySide6_Addons`/`PySide6_WebEngine` pulled by the
   `PySide6` meta-package; do not add extra Qt packages.
+- Qt UI theming: connect `ThemeManager.theme_changed` only to **bound methods**
+  of QObject widgets, never lambdas that capture widgets — deleted widgets
+  (chat bubbles, cards) would otherwise raise `RuntimeError` on theme switch.
+- Qt `offscreen` platform has no system fonts on this machine (screenshots show
+  missing-glyph boxes). Automated UI tests run offscreen; visual checks need the
+  default `windows` platform.
+- UI tests (`tests/unit/test_ui_smoke.py`) flush deferred deletes in teardown;
+  keep that or old windows pile up and slow later tests.

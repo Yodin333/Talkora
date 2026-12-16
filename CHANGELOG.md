@@ -6,6 +6,29 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-17 (Stage 2 — Desktop UI preview)
+
+- Added the PySide6 desktop application shell (`app/interface/main_window.py`):
+  sidebar navigation, top bar, stacked pages, page fade, Ctrl+N / Ctrl+1…6
+  shortcuts, Fusion style and font fallbacks. `main.py` now launches the UI.
+- Added the dark (default) + light theme system with design tokens, a QSS
+  builder and `ThemeManager`; switching is live from the top bar or Settings.
+- Added 27 line SVG icons recolored per theme, plus the painted brand mark.
+- Added reusable components: `Sidebar`, `TopBar`, `NavItem`, `StatusPill`,
+  `ToggleSwitch`, `Waveform`, `EmptyState`, `MessageBubble`, `ChatComposer`,
+  `ConfirmDialog`, `TextInputDialog`.
+- Added all six pages backed by an in-memory mock store (clearly labelled as a
+  preview): Chat with a simulated streamed demo reply (Stop, Copy, Retry),
+  Voice mode with all 10 state previews and animated waveform, Chat history
+  (search/open/rename/delete), Memory (add/edit/delete + enable toggle),
+  Activity (sample timing cards, model status, recent errors) and Settings
+  (General, AI, Voice, Performance, Privacy; live theme + memory toggle and
+  clear-history, other controls marked as placeholders).
+- Added 18 headless Qt smoke tests (`tests/unit/test_ui_smoke.py`); total suite
+  is 25 passing. Verified Japanese/Nepali/English text rendering and layouts in
+  dark and light themes on the real Windows platform plugin.
+- No AI, microphone, speech or database features are connected yet (Stage 3+).
+
 ### Added — 2026-12-17 (Stage 0 + Stage 1)
 
 - Inspected the two existing working projects (`japanese-voice-ai`, `kokoro-tts`)
@@ -25,5 +48,6 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Not yet started
 
-- Stage 2 desktop interface, voice integration, streaming, wake word, memory,
-  settings, optimization and web-readiness.
+- Stage 3 voice integration (real microphone/VAD/STT/Groq/Kokoro), streaming
+  pipeline, wake word, SQLite memory/history, persistent settings, optimization
+  and web-readiness.

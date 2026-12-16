@@ -21,7 +21,7 @@ Unit tests must run without a real API key, microphone, speaker or network.
 | TTS worker | Protocol unit tests with mock worker; integration generates short Japanese sentence (Stage 3–4) | Local model cache |
 | Streaming + interruption | Deterministic tests with fake provider/worker timings; manual barge-in test on speakers & headphones (Stage 4) | Manual part yes |
 | Wake word | False-activation clips + CPU measurement script (Stage 5) | Manual part yes |
-| UI | Offscreen Qt smoke tests + manual visual review notes (Stage 2+) | No for offscreen |
+| UI | Headless Qt smoke tests (`QT_QPA_PLATFORM=offscreen`) + real `windows`-platform screenshot review (Stage 2+) | No |
 
 ## Stage 1 verification record (2026-12-17)
 
@@ -51,9 +51,77 @@ not part of the repo). All passed:
 Not verified (by design, Stage 3+): live Groq API calls, real microphone capture,
 speaker playback, barge-in echo behaviour, real window rendering on the desktop.
 
+## Stage 2 verification record (2026-12-17)
+
+### Automated — `tests/unit/test_ui_smoke.py` (18 tests)
+
+Run with `.\venv\Scripts\python.exe -m pytest -q` (the module sets
+`QT_QPA_PLATFORM=offscreen` before importing PySide6; no pytest-qt needed).
+**Result: 25 passed total** (7 config + 18 UI smoke, ~16–19 s).
+
+Covered:
+
+- Window shell, min/default sizing, sidebar navigation across all 6 pages,
+  top-bar title/subtitle sync, shortcut registration (Ctrl+N, Ctrl+1…6).
+- Dark → light → dark theme switching from top bar and Settings combo, QSS
+  palette change, every page surviving a theme toggle, and a regression test
+  that deleting chat bubbles leaves no live theme signal slots.
+- Chat: initial mock conversation roles, Japanese/Nepali/English mock text,
+  retry only on latest assistant bubble, new conversation empty state, send →
+  simulated streaming reply → completion, clipboard copy, retry, stop keeps
+  partial text, voice-mode button/page switch.
+- Voice: all 10 state buttons/pills/titles/descriptions, Stop speaking enabled
+  only for Generating speech/Speaking, interrupt → idle fallback, waveform timer
+  runs only when visible + animated and stops when page hidden, mute button +
+  Ctrl+M shortcut.
+- History: search filtering, no-results empty state, rename and delete via
+  patched dialogs, open conversation loads it in Chat.
+- Memory: toggle off/on syncing between Memory and Settings, banner + locked
+  actions, add/edit/delete via patched dialogs.
+- Activity: 6 metric cards + 2 status cards present.
+- Settings: section switching, Delete-all-history decline/accept clears the
+  store and resets Chat/History empty states.
+- Idle timer check (no typing/delay/waveform timers while idle) and a source
+  check that `main_window.py` does not reference audio/AI/DB libraries.
+
+Worth knowing: tests flush deferred deletes (`sendPostedEvents(None,
+DeferredDelete)`) in teardown so old windows don't slow later tests.
+
+### Visual review — real `windows` platform plugin
+
+Qt's `offscreen` plugin has **no system font database** on this machine, so
+every string renders as missing-glyph boxes there. Layout/visual checks were
+done by showing the real window, grabbing screenshots (dark + light) to a
+temporary folder (deleted afterwards), inspecting them, and re-checking after
+fixes. Reviewed: Chat (mock conversation, empty, streaming busy, stopped/retry),
+Voice mode (Idle, Listening, Speaking), History, Memory (on + off), Activity,
+Settings (General, AI, Voice, Performance, Privacy), Confirm/Text dialogs, and
+light-theme variants of Chat, Voice, History, Memory, Activity, Settings.
+
+Issues found and fixed during review (all re-checked):
+
+1. Wrapped `QLabel`s added with alignment flags clipped their last line →
+   fixed-width labels inside stretch rows (Voice description, `EmptyState`).
+2. Settings rows with narrow controls (toggles) were oddly indented because of
+   a `maximumWidth` on the description → removed.
+3. Chat bubbles wrapped into tall narrow columns → visual-length-based minimum
+   widths (CJK counts as 2 columns).
+4. Settings Voice combos truncated long device/language labels → shorter device
+   labels + content-sized combos (max 340 px).
+5. `ConfirmDialog` constructor default differed from `ask()` so the confirm
+   button wasn't red → default `destructive=True`; added `on_danger` token for
+   readable contrast on the red button in dark theme.
+6. Deleted `MessageBubble`s kept lambda slots on `ThemeManager` and raised
+   `RuntimeError` after a later theme switch → all theme connections now use
+   bound methods of QObject widgets (auto-disconnected by Qt).
+
+Other checks: `compileall` clean; `main.py` launched headless and stayed alive
+for 4 s (event loop running) before being stopped. Fresh-process timing: window
+construction ≈ 0.3 s, theme switch ≈ 0.7 s.
+
 ## Manual test checklist (to fill in each later stage)
 
-- [ ] Stage 2: launch app, navigate all pages, switch theme, resize window, copy message, Japanese/Nepali text rendering
+- [~] Stage 2: launch app, navigate all pages, switch theme, resize window, copy message, Japanese/Nepali text rendering — automated tests + real-platform screenshot review passed (2026-12-17); a short human click-through by the user is still recommended (e.g., window resize and focus/keyboard feel)
 - [ ] Stage 3: real mic → transcript; text chat → voice reply; interrupt while speaking (speakers, then headphones)
 - [ ] Stage 4: first-sentence audio starts before full reply; no overlapping audio; cancel at every stage; stale audio never plays
 - [ ] Stage 5: wake word activates from idle; disabled → mic inactive; false activation count; CPU usage

@@ -1,0 +1,288 @@
+"""Main application window: sidebar + top bar + stacked pages.
+
+Stage 2 — desktop UI preview. All data comes from :class:`MockStore`; no AI,
+audio or database code is imported here.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from PySide6.QtCore import QEasingCurve, Qt, QVariantAnimation
+from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QMainWindow,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .components.brand_mark import brand_icon
+from .components.sidebar import Sidebar
+from .components.top_bar import TopBar
+from .icons import refresh_button_icons
+from .mock_data import MockStore
+from .pages.activity_page import ActivityPage
+from .pages.chat_page import ChatPage
+from .pages.history_page import HistoryPage
+from .pages.memory_page import MemoryPage
+from .pages.settings_page import SettingsPage
+from .pages.voice_page import VoicePage
+from .themes.manager import ThemeManager
+from .themes.tokens import DEFAULT_THEME, WINDOW_DEFAULT_SIZE, WINDOW_MINIMUM_SIZE
+
+PAGE_KEYS: tuple[str, ...] = ("chat", "voice", "history", "memory", "activity", "settings")
+
+PAGE_META: dict[str, tuple[str, str]] = {
+    "chat": ("Chat", "Text and voice conversations in one timeline"),
+    "voice": ("Voice mode", "Hands-free conversation with interruption"),
+    "history": ("Chat history", "Browse, search and manage saved conversations"),
+    "memory": ("Memory", "Preferences Personal AI remembers about you"),
+    "activity": ("Activity", "Model status, timings and system health"),
+    "settings": ("Settings", "Customize appearance, voice, AI and privacy"),
+}
+
+
+class MainWindow(QMainWindow):
+    def __init__(
+        self,
+        theme: ThemeManager,
+        store: MockStore | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._theme = theme
+        self._store = store if store is not None else MockStore(self)
+        self._current_page = "chat"
+        self._fade_anim: QVariantAnimation | None = None
+
+        self.setWindowTitle("Personal AI")
+        self.setWindowIcon(brand_icon(theme.palette, 64))
+        self.setMinimumSize(*WINDOW_MINIMUM_SIZE)
+        self.resize(*WINDOW_DEFAULT_SIZE)
+
+        self._build_ui()
+        self._wire_signals()
+        self._register_shortcuts()
+        self._size_to_screen()
+
+        theme.theme_changed.connect(self._on_theme_changed)
+        self.show_page("chat", animate=False)
+
+    # ------------------------------------------------------------------- UI
+    def _build_ui(self) -> None:
+        root = QWidget(self)
+        root.setObjectName("AppRoot")
+        self.setCentralWidget(root)
+
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self._sidebar = Sidebar(self._theme, root)
+        layout.addWidget(self._sidebar)
+
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+
+        self._top_bar = TopBar(self._theme, root)
+        right.addWidget(self._top_bar)
+
+        self._stack = QStackedWidget(root)
+        self._stack.setObjectName("PageStack")
+        self._pages: dict[str, QWidget] = {
+            "chat": ChatPage(self._theme, self._store, self._stack),
+            "voice": VoicePage(self._theme, self._stack),
+            "history": HistoryPage(self._theme, self._store, self._stack),
+            "memory": MemoryPage(self._theme, self._store, self._stack),
+            "activity": ActivityPage(self._theme, self._stack),
+            "settings": SettingsPage(self._theme, self._store, self._stack),
+        }
+        self._page_order: list[str] = []
+        for key in PAGE_KEYS:
+            self._stack.addWidget(self._pages[key])
+            self._page_order.append(key)
+        right.addWidget(self._stack, 1)
+
+        layout.addLayout(right, 1)
+
+    def _wire_signals(self) -> None:
+        self._sidebar.page_selected.connect(self.show_page)
+        self._sidebar.new_conversation_requested.connect(self._new_conversation)
+        self._top_bar.theme_toggle_requested.connect(self._toggle_theme)
+
+        chat: ChatPage = self._pages["chat"]  # type: ignore[assignment]
+        voice: VoicePage = self._pages["voice"]  # type: ignore[assignment]
+        history: HistoryPage = self._pages["history"]  # type: ignore[assignment]
+        settings: SettingsPage = self._pages["settings"]  # type: ignore[assignment]
+
+        chat.voice_mode_requested.connect(lambda: self.show_page("voice"))
+        voice.chat_requested.connect(lambda: self.show_page("chat"))
+        history.open_requested.connect(self._open_conversation)
+        history.new_conversation_requested.connect(self._new_conversation)
+        settings.theme_requested.connect(self._set_theme_mode)
+
+    def _register_shortcuts(self) -> None:
+        self._shortcuts: list[QShortcut] = []
+
+        def add(sequence: str, callback) -> None:
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            shortcut.activated.connect(callback)
+            self._shortcuts.append(shortcut)
+
+        add("Ctrl+N", self._new_conversation)
+        for index, key in enumerate(PAGE_KEYS, start=1):
+            add(f"Ctrl+{index}", lambda k=key: self.show_page(k))
+
+    def _size_to_screen(self) -> None:
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        width = min(WINDOW_DEFAULT_SIZE[0], max(WINDOW_MINIMUM_SIZE[0], available.width() - 60))
+        height = min(WINDOW_DEFAULT_SIZE[1], max(WINDOW_MINIMUM_SIZE[1], available.height() - 60))
+        self.resize(width, height)
+        frame = self.frameGeometry()
+        frame.moveCenter(available.center())
+        self.move(frame.topLeft())
+
+    # ------------------------------------------------------------ navigation
+    def show_page(self, key: str, animate: bool = True) -> None:
+        if key not in self._pages:
+            raise ValueError(f"Unknown page: {key!r}")
+        page = self._pages[key]
+        changed = key != self._current_page or self._stack.currentWidget() is not page
+        self._current_page = key
+        if changed:
+            self._stack.setCurrentWidget(page)
+        self._sidebar.set_active(key)
+        title, subtitle = PAGE_META[key]
+        self._top_bar.set_page(title, subtitle)
+        if changed and animate:
+            self._fade_in_stack()
+
+    def current_page_key(self) -> str:
+        return self._current_page
+
+    def _new_conversation(self) -> None:
+        chat: ChatPage = self._pages["chat"]  # type: ignore[assignment]
+        chat.new_conversation()
+        self.show_page("chat")
+
+    def _open_conversation(self, conversation_id: str) -> None:
+        chat: ChatPage = self._pages["chat"]  # type: ignore[assignment]
+        chat.load_conversation(conversation_id)
+        self.show_page("chat")
+
+    # ----------------------------------------------------------------- theme
+    def _toggle_theme(self) -> None:
+        new_mode = "light" if self._theme.mode == "dark" else "dark"
+        self._set_theme_mode(new_mode)
+
+    def _set_theme_mode(self, mode: str) -> None:
+        app = QApplication.instance()
+        if self._theme.mode == mode:
+            self._pages["settings"].set_theme(mode)  # type: ignore[attr-defined]
+            return
+        self._theme.set_mode(mode, app)
+
+    def _on_theme_changed(self, mode: str) -> None:
+        settings: SettingsPage = self._pages["settings"]  # type: ignore[assignment]
+        settings.set_theme(mode)
+        self.setWindowIcon(brand_icon(self._theme.palette, 64))
+        refresh_button_icons(self, self._theme)
+
+    def _fade_in_stack(self) -> None:
+        if not self.isVisible():
+            return
+        if self._fade_anim is not None:
+            self._fade_anim.stop()
+        effect = QGraphicsOpacityEffect(self._stack)
+        effect.setOpacity(0.0)
+        self._stack.setGraphicsEffect(effect)
+
+        anim = QVariantAnimation(self)
+        anim.setDuration(160)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def on_value(value, e=effect) -> None:
+            if self._stack.graphicsEffect() is e:
+                e.setOpacity(float(value))
+
+        def on_finished(e=effect, a=anim) -> None:
+            if self._stack.graphicsEffect() is e:
+                self._stack.setGraphicsEffect(None)
+            a.deleteLater()
+
+        anim.valueChanged.connect(on_value)
+        anim.finished.connect(on_finished)
+        self._fade_anim = anim
+        anim.start()
+
+    # ------------------------------------------------------------- accessors
+    def theme_manager(self) -> ThemeManager:
+        return self._theme
+
+    def store(self) -> MockStore:
+        return self._store
+
+    def sidebar(self) -> Sidebar:
+        return self._sidebar
+
+    def top_bar(self) -> TopBar:
+        return self._top_bar
+
+    def page(self, key: str) -> QWidget:
+        return self._pages[key]
+
+    def chat_page(self) -> ChatPage:
+        return self._pages["chat"]  # type: ignore[return-value]
+
+    def voice_page(self) -> VoicePage:
+        return self._pages["voice"]  # type: ignore[return-value]
+
+    def history_page(self) -> HistoryPage:
+        return self._pages["history"]  # type: ignore[return-value]
+
+    def memory_page(self) -> MemoryPage:
+        return self._pages["memory"]  # type: ignore[return-value]
+
+    def activity_page(self) -> ActivityPage:
+        return self._pages["activity"]  # type: ignore[return-value]
+
+    def settings_page(self) -> SettingsPage:
+        return self._pages["settings"]  # type: ignore[return-value]
+
+
+# ---------------------------------------------------------------- app startup
+def configure_application(app: QApplication) -> None:
+    """Apply app-wide style and font settings."""
+    app.setStyle("Fusion")
+    font = QFont()
+    font.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Nirmala UI"])
+    font.setPointSize(10)
+    app.setFont(font)
+    app.setApplicationName("Personal AI")
+    app.setApplicationDisplayName("Personal AI")
+    app.setOrganizationName("Personal AI")
+
+
+def run(argv: list[str] | None = None) -> int:
+    """Create the QApplication and main window, then enter the event loop."""
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(argv if argv is not None else sys.argv)
+    configure_application(app)
+
+    theme = ThemeManager(DEFAULT_THEME, app)
+    theme.apply(app)
+    window = MainWindow(theme)
+    window.show()
+    return int(app.exec())

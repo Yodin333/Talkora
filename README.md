@@ -6,9 +6,10 @@ local voice activity detection (Silero VAD), Groq streaming AI responses, local
 Japanese speech generation (Kokoro TTS), interruption, wake word, conversation
 history and personal memory.
 
-> **Current status: Stage 0 + Stage 1 complete (project scaffold).**
-> The desktop application itself is built from Stage 2 onward.
-> See [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
+> **Current status: Stage 0, 1 and 2 complete — interactive desktop UI preview.**
+> The UI runs with demo/mock data (simulated replies, sample timings, in-memory
+> history and memory). Real voice, AI, storage and persistent settings arrive in
+> Stages 3–7. See [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
 > [`docs/TASKS.md`](docs/TASKS.md).
 
 ## Project location
@@ -72,7 +73,13 @@ notepad .env
 .\venv\Scripts\python.exe main.py
 ```
 
-Stage 1 only prints a scaffold status message; Stage 2 will launch the desktop UI.
+This opens the **Personal AI** desktop window (UI preview, no API key needed).
+Useful shortcuts: `Ctrl+N` new conversation, `Ctrl+1…6` switch pages, `Ctrl+M`
+mute microphone in Voice mode, `Enter` send / `Shift+Enter` new line.
+
+> The preview uses in-memory demo data only — history and memories reset when
+> you close the app, and replies are simulated. Live AI/speech start in Stage 3
+> (which needs your `GROQ_API_KEY` in `.env`).
 
 ## Running tests
 
@@ -106,12 +113,12 @@ AI assistent/
 │   └── dependency-snapshots/  # pip freeze of the two original environments
 ├── app/
 │   ├── core/                  # config.py (paths + .env); events/logging/assistant later
-│   ├── interface/             # main_window, pages, components, themes (Stage 2)
-│   ├── voice/                 # microphone, vad, stt, tts, audio_manager, wake_word
-│   ├── ai/                    # providers, streaming, conversation, prompts
+│   ├── interface/             # main_window, pages, components, themes, icons, mock_data
+│   ├── voice/                 # microphone, vad, stt, tts, audio_manager, wake_word (Stage 3+)
+│   ├── ai/                    # providers, streaming, conversation, prompts (Stage 3+)
 │   └── storage/               # database, history, memory (Stage 6)
 ├── assets/
-│   ├── icons/
+│   ├── icons/                 # 27 line SVG icons, recolored per theme
 │   └── sounds/
 ├── tests/
 │   ├── unit/
