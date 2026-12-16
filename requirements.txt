@@ -1,0 +1,15 @@
+# Personal AI — direct runtime dependencies (Python 3.11.9, Windows x64)
+# Versions are pinned to the set verified in the project venv on 2026-12-17.
+# Full transitive lock (reproducible install): requirements.lock.txt
+# Dev/test extras: requirements-dev.txt
+
+faster-whisper==1.2.1
+groq==1.7.0
+kokoro==0.9.4
+numpy==2.4.6
+PySide6==6.12.1
+python-dotenv==1.2.4
+silero-vad==6.3
+sounddevice==0.5.6
+soundfile==0.14.0
+torch==2.15.0

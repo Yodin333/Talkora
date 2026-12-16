@@ -1,0 +1,1 @@
+"""Personal AI test suite."""

@@ -1,0 +1,107 @@
+# Tasks
+
+Legend: `[x]` done & verified · `[ ]` not started · `[~]` in progress.
+Update after every meaningful work session.
+
+## Stage 0 — Inspection and planning ✅
+
+- [x] Read `Desktop\Document1.txt` and `Desktop\Document2.txt`
+- [x] Read existing code: `japanese-voice-ai\ai_test.py`, `speech_test.py`, `kokoro-tts\tts_worker.py`
+- [x] Inspect original environments (`pip freeze` snapshots saved in `docs/dependency-snapshots/`)
+- [x] Identify working components and weaknesses (see ARCHITECTURE §3)
+- [x] Plan architecture, risks and stage roadmap (PROJECT_PLAN, ARCHITECTURE, DECISIONS)
+
+## Stage 1 — Project initialization ✅
+
+- [x] Create project structure in `C:\Users\user\Desktop\AI assistent`
+- [x] Create shared docs (`AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/*`)
+- [x] Create `requirements.txt`, `requirements-dev.txt`, `requirements.lock.txt`
+- [x] Create `.env.example`, `.gitignore` (`.env`, `venv/`, runtime data ignored)
+- [x] Create `main.py` scaffold and `app/core/config.py` with unit tests
+- [x] Create new Python 3.11.9 `venv/` (original environments untouched)
+- [x] Install unified dependency set + `PySide6==6.12.1` + `pytest==9.2.0`
+- [x] Verify components in new venv: VAD, Whisper (Japanese), Kokoro (Japanese), PySide6, SDK imports
+- [x] Run unit tests (7 passed)
+- [x] Initialize Git and commit Stage 1
+- [x] Record handoff and next steps
+
+## Stage 2 — Desktop UI (next)
+
+- [ ] Theme system: dark (default) + light tokens and QSS (`app/interface/themes/`)
+- [ ] `main_window.py`: shell, sidebar navigation, top bar, stacked pages, window sizing
+- [ ] Reusable components: `MessageBubble`, `ChatComposer`, `StatusPill`, `EmptyState`, `ConfirmDialog`, `NavItem`, `Waveform` widget
+- [ ] Chat page with static/mock messages: user/assistant styling, timestamps, copy, retry, stop, text input, mic + voice buttons
+- [ ] Voice mode page: animated waveform, all state indicators, mute, current language/voice, stop speaking
+- [ ] Chat history page: list, search box, rename/delete UI (wired to mock history until Stage 6)
+- [ ] Memory page: list, edit/delete, memory-enabled toggle UI
+- [ ] Activity page: timing cards, model status, RAM/CPU placeholders wired to metrics later
+- [ ] Settings page shell with sections: General, AI, Voice, Performance, Privacy
+- [ ] Keyboard shortcuts and focus states; light/dark switch
+- [ ] Verify UI stays responsive, animations are lightweight, Japanese/Nepali text renders
+- [ ] UI smoke test / screenshot review, docs updated
+
+## Stage 3 — Existing voice integration
+
+- [ ] Port microphone capture (16 kHz mono float32, 512-frame blocks, bounded queue)
+- [ ] Port Silero VAD (threshold, pre-roll, silence timeout, min speech, reset-safe)
+- [ ] Port Faster-Whisper singleton (base, CPU, int8, language detection)
+- [ ] Provider interface + Groq provider (`openai/gpt-oss-20b`, env key, error mapping)
+- [ ] Port Kokoro persistent worker onto project venv (`KPipeline(lang_code='j')`, `jf_alpha`)
+- [ ] `AudioManager` single owner: playback, stop, queue flush, device changes/errors
+- [ ] `Assistant` orchestrator state machine + events wired to UI
+- [ ] Interruption/barge-in with complete new utterance capture
+- [ ] Evaluation notes: echo/noise behaviour on speakers vs headphones; mic sensitivity settings
+- [ ] Integration tests with mocks + manual hardware test record
+
+## Stage 4 — Streaming pipeline
+
+- [ ] Groq streaming response with cancellation
+- [ ] Sentence buffer with Japanese/English/Nepali boundary rules (no mid-sentence cuts)
+- [ ] Bounded sentence queue → Kokoro worker request-id protocol
+- [ ] Ordered, non-overlapping playback starting before full response completes
+- [ ] Cancellation at every stage; stale audio can never play after interruption
+- [ ] Timings instrumentation: capture, STT, first token, completion, first audio, total, RAM
+- [ ] Error handling for network/API/TTS failures without crashing
+
+## Stage 5 — Wake word
+
+- [ ] Compare and select lightweight local engine (openWakeWord vs Porcupine vs Vosk — see D-006)
+- [ ] Mic active indicator + mute/disable controls; mic inactive when feature disabled
+- [ ] Wake detection separate from normal STT; configurable/selectable wake phrase where supported
+- [ ] False-activation and CPU usage measurements
+- [ ] Push-to-talk / manual activation fallback
+
+## Stage 6 — Memory
+
+- [ ] SQLite database + schema migrations (`database.py`)
+- [ ] Conversation history CRUD, search, rename, delete, ordered messages with timestamps (`history.py`)
+- [ ] Personal memory CRUD + disable toggle, separate from history (`memory.py`)
+- [ ] Rules for what gets saved as personal memory (not every chat)
+- [ ] Wire history/memory pages to real storage
+- [ ] Tests for storage, search, cascade deletes, ordering
+
+## Stage 7 — Settings
+
+- [ ] Persistent settings store with validation and defaults
+- [ ] General (theme, startup, app language, notifications)
+- [ ] AI (provider, model, response style, max length)
+- [ ] Voice (mic, speaker, input/output language, voice, speed, VAD sensitivity, silence timeout, wake word, mute)
+- [ ] Performance (model settings, CPU/RAM, timing, debug logging)
+- [ ] Privacy (memory toggle, storage controls, delete history, microphone/wake status)
+- [ ] Voice previews and available Kokoro voice list (verified against actual model)
+- [ ] Settings persist across restart; tests
+
+## Stage 8 — Optimization, testing, stability
+
+- [ ] Profile speed (time to first spoken response) and RAM; document measurements before/after
+- [ ] CPU usage tuning (torch threads, Whisper options, animation cost)
+- [ ] Robustness: disconnected microphone, API failures, TTS errors, safe shutdown/release
+- [ ] Complete unit + integration test suite; document manual hardware/network tests
+- [ ] Full pass against §17 Definition of Completion
+
+## Stage 9 — Future web readiness
+
+- [ ] Verify `app.core`/services import cleanly with PySide6 absent
+- [ ] Define FastAPI API boundaries and event/stream contract in docs
+- [ ] Document shared SQLite considerations for web + desktop
+- [ ] Confirm web interface can be added without rewriting AI/voice core
