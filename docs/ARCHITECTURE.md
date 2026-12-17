@@ -84,8 +84,10 @@ error recovery, no timing measurements.
 - `assistant.py` — **exists (Stage 3)**: orchestrator/state machine; single
   worker thread + bounded command queue; owns turn lifecycle and connects
   VAD/STT/AI/TTS/audio; commands `start_session`, `stop_session`,
-  `restart_session`, `send_text`, `regenerate`, `stop_response`, `set_muted`,
-  `shutdown`; emits events to listeners. Stage 3 replies are non-streaming.
+  `restart_session`, `send_text(text, history, *, speak=False)`,
+  `regenerate(history, *, speak=False)`, `warmup_tts`, `stop_response`,
+  `set_muted`, `shutdown`; emits events to listeners. Stage 3 replies are
+  non-streaming.
 - `bootstrap.py` — **exists (Stage 3)**: `create_assistant()` builds the real
   engine (loads `.env`, ensures data dirs, constructs the services).
 - `logging.py` — rotating file logging in `logs_dir`, redaction of secrets,
@@ -146,8 +148,9 @@ error recovery, no timing measurements.
   thread-safe history snapshot registered as the history provider.
 - `themes/` — design tokens + QSS for dark (default) and light themes.
 - `components/` — Sidebar, TopBar, NavItem, BrandMark, StatusPill,
-  ToggleSwitch, Waveform, EmptyState, MessageBubble, ChatComposer,
-  ConfirmDialog, TextInputDialog.
+  ToggleSwitch, Waveform, EmptyState, MessageBubble, ChatComposer (including
+  the “Text only / Text + voice” reply-mode toggle), ConfirmDialog,
+  TextInputDialog.
 - `pages/` — `chat_page.py` & `voice_page.py` (wired to live engine in
   Stage 3), `history_page.py`, `memory_page.py`, `activity_page.py`,
   `settings_page.py` (still sample data/placeholders until later stages).
@@ -198,7 +201,11 @@ utterance immediately re-enters at `TRANSCRIBING`.
   during THINKING/GENERATING_SPEECH/SPEAKING → INTERRUPTED (~0.5 s) → LISTENING.
 - Text turns: THINKING → `ReplyFinished` → IDLE; cancelled → INTERRUPTED → IDLE;
   error → ERROR (2 s) → IDLE. They never emit `UserUtterance` and never open
-  the microphone or speak.
+  the microphone. Text-only (default) never speaks. With `speak=True` (the
+  composer’s “Text + voice” toggle) the turn continues after `ReplyFinished`:
+  GENERATING_SPEECH (Kokoro) → SPEAKING (playback only, no mic/barge-in) → IDLE
+  (or LISTENING inside a voice session); Stop cancels synthesis/playback →
+  INTERRUPTED → IDLE; TTS/playback errors → ERROR (2 s) → IDLE.
 - Recoverable turn errors (provider/STT/TTS): ERROR (`detail` = message) for
   `error_display_s` (2 s) → LISTENING/IDLE. Unrecoverable-for-now conditions
   (missing API key at session start, microphone cannot open): ERROR held until

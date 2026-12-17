@@ -66,11 +66,18 @@ class FakeAssistant:
     def restart_session(self) -> None:
         self.calls.append(("restart_session",))
 
-    def send_text(self, text, history=None) -> None:
-        self.calls.append(("send_text", text, [dict(item) for item in (history or [])]))
+    def send_text(self, text, history=None, *, speak=False) -> None:
+        self.calls.append(
+            ("send_text", text, [dict(item) for item in (history or [])], bool(speak))
+        )
 
-    def regenerate(self, history=None) -> None:
-        self.calls.append(("regenerate", [dict(item) for item in (history or [])]))
+    def regenerate(self, history=None, *, speak=False) -> None:
+        self.calls.append(
+            ("regenerate", [dict(item) for item in (history or [])], bool(speak))
+        )
+
+    def warmup_tts(self) -> None:
+        self.calls.append(("warmup_tts",))
 
     def stop_response(self) -> None:
         self.calls.append(("stop_response",))
@@ -322,7 +329,12 @@ def test_chat_send_reply_copy_and_retry(window, qt_app, fake_assistant):
     qt_app.processEvents()
 
     # User bubble is added optimistically; prior history (without the new message) is sent.
-    assert fake_assistant.named("send_text")[-1] == ("send_text", "こんにちは、調子はどうですか？", [])
+    assert fake_assistant.named("send_text")[-1] == (
+        "send_text",
+        "こんにちは、調子はどうですか？",
+        [],
+        False,
+    )
     assert len(window.store().conversations) == 6
     assert window.store().conversations[0].title == "こんにちは、調子はどうですか？"
     assert composer.is_busy()
@@ -375,6 +387,7 @@ def test_chat_send_reply_copy_and_retry(window, qt_app, fake_assistant):
     assert fake_assistant.named("regenerate")[-1] == (
         "regenerate",
         [{"role": "user", "content": "こんにちは、調子はどうですか？"}],
+        False,
     )
     fake_assistant.emit(ReplyStarted())
     fake_assistant.emit(ReplyDelta("やり直しの返事です。"))
@@ -395,7 +408,12 @@ def test_chat_text_turn_passes_existing_history(window, qt_app, fake_assistant):
     composer.send_button().click()
     qt_app.processEvents()
 
-    assert fake_assistant.named("send_text")[-1] == ("send_text", "追加の質問です", history_before)
+    assert fake_assistant.named("send_text")[-1] == (
+        "send_text",
+        "追加の質問です",
+        history_before,
+        False,
+    )
     assert len(window.bridge().snapshot_history()) == 7
     assert window.bridge().snapshot_history()[-1] == {"role": "user", "content": "追加の質問です"}
 
@@ -489,6 +507,7 @@ def test_chat_error_bubble_is_shown_but_not_sent_as_history(window, qt_app, fake
     assert fake_assistant.named("regenerate")[-1] == (
         "regenerate",
         [{"role": "user", "content": "エラーになる質問"}],
+        False,
     )
     assert composer.is_busy()
 
@@ -581,6 +600,161 @@ def test_chat_voice_mode_button_opens_voice_page(window, qt_app, fake_assistant)
     qt_app.processEvents()
     assert len(fake_assistant.named("start_session")) == 1
     assert len(fake_assistant.named("stop_session")) == 1
+
+
+def test_composer_reply_mode_toggle_and_tts_warmup(window, qt_app, fake_assistant):
+    composer = window.chat_page().composer()
+    button = composer.speak_button()
+
+    # Default: typed replies are text only; nothing is pre-loaded.
+    assert composer.speak_replies() is False
+    assert not button.isChecked()
+    assert button.text() == "Text only"
+    assert button.property("_icon_name") == "volume-x"
+    assert fake_assistant.named("warmup_tts") == []
+
+    button.click()
+    qt_app.processEvents()
+    assert composer.speak_replies() is True
+    assert button.text() == "Text + voice"
+    assert button.property("_icon_name") == "volume-2"
+    assert fake_assistant.named("warmup_tts") == [("warmup_tts",)]
+
+    button.click()
+    qt_app.processEvents()
+    assert composer.speak_replies() is False
+    assert button.text() == "Text only"
+    assert button.property("_icon_name") == "volume-x"
+    # Switching back to text-only does not restart the worker.
+    assert fake_assistant.named("warmup_tts") == [("warmup_tts",)]
+
+
+def test_chat_text_plus_voice_keeps_busy_until_speech_finishes(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    qt_app.processEvents()
+
+    composer.speak_button().click()
+    qt_app.processEvents()
+    composer._input.setPlainText("声で答えて")
+    composer.send_button().click()
+    qt_app.processEvents()
+
+    assert fake_assistant.named("send_text")[-1] == ("send_text", "声で答えて", [], True)
+    assert composer.is_busy()
+    assert not composer.speak_button().isEnabled()
+
+    fake_assistant.emit(ReplyStarted())
+    fake_assistant.emit(ReplyDelta("もちろんです。"))
+    fake_assistant.emit(ReplyFinished("もちろんです。", False))
+    qt_app.processEvents()
+
+    # The text reply is final and already in history, but the engine is still speaking.
+    message, bubble = chat._entries[-1]
+    assert message.content == "もちろんです。"
+    assert bubble._text.text() == "もちろんです。"
+    assert chat.history()[-1] == {"role": "assistant", "content": "もちろんです。"}
+    assert composer.is_busy()
+    assert composer.start_stop_button().isVisible()
+    assert not composer.send_button().isVisible()
+    assert not composer.speak_button().isEnabled()
+
+    # Generating speech / speaking are still part of the same turn.
+    for state in ("generating_speech", "speaking"):
+        fake_assistant.emit(StateChanged(AssistantState(state)))
+        qt_app.processEvents()
+        assert composer.is_busy()
+
+    # Stop during the spoken reply asks the engine to cancel.
+    composer.start_stop_button().click()
+    qt_app.processEvents()
+    assert fake_assistant.named("stop_response") == [("stop_response",)]
+    assert composer.is_busy()
+
+    fake_assistant.emit(StateChanged(AssistantState.INTERRUPTED))
+    qt_app.processEvents()
+    assert not composer.is_busy()
+    assert composer.send_button().isVisible()
+    assert composer.speak_button().isEnabled()
+    # The reply mode stays selected for the next message.
+    assert composer.speak_replies() is True
+    assert len(chat._entries) == 2
+
+
+def test_chat_text_plus_voice_returns_to_idle_and_retry_keeps_mode(
+    window, qt_app, fake_assistant
+):
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    qt_app.processEvents()
+    composer.speak_button().click()
+    qt_app.processEvents()
+
+    composer._input.setPlainText("質問です")
+    composer.send_button().click()
+    qt_app.processEvents()
+    fake_assistant.emit(ReplyStarted())
+    fake_assistant.emit(ReplyDelta("返事です"))
+    fake_assistant.emit(ReplyFinished("返事です", False))
+    qt_app.processEvents()
+    assert composer.is_busy()
+    for state in ("generating_speech", "speaking"):
+        fake_assistant.emit(StateChanged(AssistantState(state)))
+        qt_app.processEvents()
+        assert composer.is_busy()
+    fake_assistant.emit(StateChanged(AssistantState.IDLE))
+    qt_app.processEvents()
+    assert not composer.is_busy()
+    assert composer.send_button().isVisible()
+    assert composer.speak_button().isEnabled()
+
+    # Retry also asks for the spoken reply while the toggle is on.
+    retry_btn = buttons_with_icon(chat._entries[-1][1], "retry")[0]
+    retry_btn.click()
+    qt_app.processEvents()
+    assert fake_assistant.named("regenerate")[-1] == (
+        "regenerate",
+        [{"role": "user", "content": "質問です"}],
+        True,
+    )
+    assert composer.is_busy()
+
+
+def test_chat_text_plus_voice_error_releases_composer(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    qt_app.processEvents()
+    composer.speak_button().click()
+    qt_app.processEvents()
+
+    composer._input.setPlainText("音声で失敗する質問")
+    composer.send_button().click()
+    qt_app.processEvents()
+    fake_assistant.emit(ReplyStarted())
+    fake_assistant.emit(ReplyDelta("返事は届いた"))
+    fake_assistant.emit(ReplyFinished("返事は届いた", False))
+    qt_app.processEvents()
+    assert composer.is_busy()
+
+    # Speech generation fails after the text reply was already delivered.
+    error_text = "Speech generation failed. Please try again."
+    fake_assistant.emit(ErrorOccurred(error_text))
+    fake_assistant.emit(StateChanged(AssistantState.ERROR, error_text))
+    qt_app.processEvents()
+    assert not composer.is_busy()
+    assert composer.send_button().isVisible()
+    assert len(chat._entries) == 2
+    assert chat._entries[-1][0].content == "返事は届いた"
+    assert chat._entries[-1][1]._text.text() == "返事は届いた"
+    assert chat.history()[-1] == {"role": "assistant", "content": "返事は届いた"}
+
+    # The empty trailing state back to idle keeps the composer usable.
+    fake_assistant.emit(StateChanged(AssistantState.IDLE))
+    qt_app.processEvents()
+    assert not composer.is_busy()
 
 
 # ---------------------------------------------------------------------- voice

@@ -21,9 +21,11 @@ needed to continue belongs in this repository.
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
 - **Status:** Stages 0–3 implemented (Stage 3 = live non-streaming text chat +
-  Voice mode wired to a PySide6-free engine; 95 tests passing). Live Groq text
-  chat, real-model voice loop and barge-in (synthetic mic audio) verified
-  2026-12-17 using the key in the git-ignored project `.env`. Human microphone /
+  Voice mode wired to a PySide6-free engine; 110 tests passing). Typed replies
+  can be text-only (default) or text + spoken voice via the composer toggle
+  (D-024). Live Groq text chat, real-model voice loop and barge-in (synthetic
+  mic audio), and real-model text+voice typed-reply smoke verified 2026-12-17
+  using the key in the git-ignored project `.env`. Human microphone /
   speakers-vs-headphones check still recommended. **Stage 4 (streaming
   pipeline) is next.** History/Memory/Activity pages still use in-memory sample
   data.

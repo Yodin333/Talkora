@@ -13,7 +13,10 @@ PySide6 desktop UI:
 
 - **Chat page** sends text through `EngineBridge` → `Assistant` → Groq
   (`openai/gpt-oss-20b`) and renders replies, errors, Stop and Retry from real
-  engine events. Text turns never speak and never open the microphone.
+  engine events. Typed replies are **text only by default**; the composer toggle
+  “Text only / Text + voice” makes the engine also speak the reply with Kokoro
+  after the text is final (Stop cancels speech; the microphone is never opened
+  for typed replies).
 - **Voice mode page** starts a live voice session: real microphone capture →
   Silero VAD → Faster-Whisper `base` (CPU int8, language auto-detect) → Groq →
   Kokoro `jf_alpha` worker (24 kHz) → speaker playback, with **voice barge-in**
@@ -32,11 +35,11 @@ Stage 5, streaming voice pipeline Stage 4.
 
 | Area | State |
 |---|---|
-| Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 `96bfbd5` (+ follow-up commit: prompt identity fix “Personal AI” and live-test docs) |
+| Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 `96bfbd5`; identity fix + live-test docs `1c4c4b3`; reply-mode follow-up on top (current HEAD) |
 | `main.py` | Launches the desktop app via `app.interface.main_window.run()` |
 | `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env` |
 | `app/core/events.py` | `AssistantState` (10 states), `StateChanged`, `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`, `ErrorOccurred` |
-| `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice turns, barge-in, errors, mute, restart/stop, warmup, shutdown |
+| `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice turns, `send_text/regenerate(..., speak=False)` spoken typed replies (no mic; Stop/errors handled), `warmup_tts` command, barge-in, errors, mute, restart/stop, warmup, shutdown |
 | `app/core/bootstrap.py` | `create_assistant()` wires real `AudioManager`, `SileroVadModel`, `SpeechToText`, `TTSManager`, `GroqProvider` (loads `.env`, ensures data dirs) |
 | `app/ai/prompts.py` | Default system prompt (“You are Personal AI…” — Japanese-first, short replies), `build_messages`, `clean_history` |
 | `app/ai/providers/` | `ChatProvider` ABC + typed `ProviderError`s (`base.py`); `GroqProvider` with env key, `complete()`, error mapping (`groq_provider.py`) |
@@ -47,14 +50,14 @@ Stage 5, streaming voice pipeline Stage 4.
 | `app/voice/text_to_speech.py` | `TTSManager` for persistent worker subprocess: request ids, cooperative cancel, late-file cleanup, crash restart, `shutdown` |
 | `app/voice/tts_worker.py` | Ported Kokoro worker (`KPipeline(lang_code='j')`, `jf_alpha`, speed 1.0, 24 kHz, `split_pattern=r'\n+'`), JSON-line protocol, stdout reserved |
 | `app/voice/audio_manager.py` | `AudioManager` single owner: input open/close/flush/read, `play_file`/`play_audio`, `stop_playback`, `is_playing`, device setters, `close`; `SoundDevicePlayback` |
-| `app/interface/bridge.py` | `EngineBridge(QObject)`: queued signals from events, command forwarding, thread-safe history snapshot |
-| `app/interface/pages/chat_page.py` | Live chat: `send_text`, `regenerate`, streaming-ready reply handlers, error bubbles (display-only), Stop, Retry, voice utterances in timeline |
+| `app/interface/bridge.py` | `EngineBridge(QObject)`: queued signals from events, command forwarding (`send_text`/`regenerate` with `speak`, `warmup_tts`), thread-safe history snapshot |
+| `app/interface/pages/chat_page.py` | Live chat: `send_text`, `regenerate` (with `speak` flag), streaming-ready reply handlers, composer busy through spoken replies (`on_engine_state`), error bubbles (display-only), Stop, Retry, voice utterances in timeline |
 | `app/interface/pages/voice_page.py` | Live states only (preview grid removed), Stop speaking (thinking/generating_speech/speaking), Try again (error/offline), Mute (Ctrl+M), Switch to chat |
-| `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
-| `app/interface/components/` | Same components; status texts updated (top bar “Chat & voice live”, sidebar “Local voice · Groq AI” / “v0.1.0 · Stage 3 voice engine”, composer mic tooltip) |
+| `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
+| `app/interface/components/` | `ChatComposer` reply-mode toggle “Text only / Text + voice” (default text-only, disabled while busy) with new `volume-2` icon; status texts updated (top bar “Chat & voice live”, sidebar “Local voice · Groq AI” / “v0.1.0 · Stage 3 voice engine”, composer mic tooltip) |
 | `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | Unchanged from Stage 2 (History/Memory/Activity still sample data) |
-| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (25), `test_ui_smoke.py` (30) |
-| `tests/integration/` | `test_ui_engine_integration.py` (3) — real MainWindow + EngineBridge + Assistant worker with fakes |
+| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (33), `test_ui_smoke.py` (34) |
+| `tests/integration/` | `test_ui_engine_integration.py` (6) — real MainWindow + EngineBridge + Assistant worker with fakes |
 | `.env` | Exists locally (git-ignored, never committed): `GROQ_API_KEY` copied from the prototype after explicit user approval (2026-12-17); only `.env.example` is tracked |
 | Original prototypes | Untouched (read-only references) |
 
@@ -64,6 +67,15 @@ Stage 5, streaming voice pipeline Stage 4.
   → `ReplyDelta(full reply)` → `ReplyFinished` → assistant bubble + Retry +
   history sync to the bridge. Multi-turn history is passed to the provider
   (system prompt + trimmed history + new user message).
+- **Reply mode (Text only / Text + voice):** composer toggle defaults to Text
+  only (no TTS, no mic — unchanged). With Text + voice, the text reply is
+  finalized first, then GENERATING_SPEECH → Kokoro synthesis → SPEAKING → IDLE
+  (or LISTENING inside a voice session); the composer stays busy with Stop
+  until speech ends. Stop cancels synthesis or playback (INTERRUPTED → IDLE,
+  temp WAV deleted); TTS/playback errors show ERROR for 2 s → IDLE. Switching
+  the toggle on calls `warmup_tts()` (starts only the speech worker). Retry
+  uses the current toggle. The choice lasts for the app session (persisting it
+  is Stage 7).
 - **Stop / Retry / errors:** Stop sends `stop_response`; the engine emits
   `ReplyFinished("", True)` (empty placeholder removed) or keeps partial text.
   Errors show in a display-only bubble (not included in history) with Retry
@@ -92,8 +104,9 @@ Stage 5, streaming voice pipeline Stage 4.
 
 ## Verification (Stage 3, 2026-12-17)
 
-- `.\venv\Scripts\python.exe -m pytest -q` → **95 passed** (92 unit + 3
-  integration), headless `QT_QPA_PLATFORM=offscreen`; details in `TESTING.md`.
+- `.\venv\Scripts\python.exe -m pytest -q` → **110 passed** (104 unit + 6
+  integration, 15 added for reply mode), headless
+  `QT_QPA_PLATFORM=offscreen`; details in `TESTING.md`.
 - **Real-engine/device smoke (manual scripts):**
   - Silero loaded (8.9 s fresh process incl. torch import); silence P 0.011–0.027.
   - Kokoro worker via `TTSManager`: 「こんにちは、今日はいい天気ですね。」 →
@@ -123,6 +136,14 @@ Stage 5, streaming voice pipeline Stage 4.
   - Barge-in with real models: second Kokoro-synthesized question pushed during
     playback → playback stopped, `interrupted`, complete new utterance
     transcribed → English reply spoken → `listening`.
+- **Live real-model text+voice typed-reply smoke (2026-12-17):** real Groq +
+  real Kokoro through `create_assistant()` with guarded fake playback (timer,
+  no audible output) and a mic factory that raises if opened: `warmup_tts`
+  worker alive in 0.02 s; 「自己紹介を1文でお願いします。」 → reply
+  「私はPersonal AIで、あなたの質問や相談に対して日本語でサポートいたします。」;
+  `ReplyFinished` 1.77 s, `speaking` 27.47 s (cold Kokoro pipeline load), real
+  audio 7.22 s → `idle`; second turn stopped while speaking → `interrupted`
+  0.02 s → `idle`; no leftover WAVs, mic never opened, clean shutdown.
 - **Not yet verified (human hardware):** a person speaking into the real
   microphone in the GUI with real audible playback, and barge-in on laptop
   speakers vs headphones (echo/noise notes in `TESTING.md`).
@@ -143,6 +164,11 @@ Stage 5, streaming voice pipeline Stage 4.
   and possibly tuning in Stage 7/8.
 - **Stop during provider call** drops the reply when it arrives; the Groq HTTP
   request itself is not aborted (no streaming yet).
+- **Reply mode is session-only and non-streaming:** the Text only / Text +
+  voice toggle resets to Text only on restart (persisted settings are Stage 7),
+  and a spoken typed reply waits for the full text reply before Kokoro runs, so
+  the first spoken reply is slow on a cold worker (~25.7 s Kokoro load measured
+  live).
 - **Voice history language:** Whisper auto-detects language; the system prompt
   asks for short Japanese-default replies and the model switches to English
   when the user does (verified live for Japanese and English; Nepali not yet

@@ -6,6 +6,24 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-17 (Text-only vs Text + voice reply mode)
+
+- Added a reply-mode toggle to the chat composer: **Text only** (default) or
+  **Text + voice**. With “Text + voice” chosen, a typed message still shows its
+  text reply immediately, then Personal AI speaks the reply through the local
+  Kokoro voice without opening the microphone. Stop cancels the speech (or the
+  reply) as usual, and the choice applies to Send and Retry until toggled back.
+- Switching “Text + voice” on pre-starts the speech worker in the background
+  so the first spoken answer loads faster; text-only chat is unchanged and
+  never opens the microphone or the speech worker.
+- Spoken typed replies handle speech/playback errors with the normal error
+  state, delete temporary audio files after playback or cancellation, and
+  return to listening if Voice mode is active.
+- Added `speak` keyword options to `Assistant.send_text` / `regenerate` (and
+  the `EngineBridge` forwarders) plus a `warmup_tts` command; added the
+  `volume-2` icon; updated tests to **110 passed** (15 new) and verified the
+  flow live with real Groq + Kokoro (fake playback guard, no microphone).
+
 ### Added — 2026-12-17 (Stage 3 — Existing voice integration)
 
 - Added the PySide6-free voice engine under `app/voice/`: bounded-queue

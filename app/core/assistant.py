@@ -17,7 +17,10 @@ Stage 3 flow (non-streaming, matching the existing prototype)
 * Voice turn: transcribe -> ``UserUtterance`` (history snapshot is taken
   *before* the event) -> reply (``ReplyStarted``/``ReplyDelta``/``ReplyFinished``)
   -> Kokoro synthesis -> playback with voice barge-in.
-* Text turn: reply only — plain text chat never speaks and never opens the mic.
+* Text turn: reply only by default — plain text chat never speaks and never
+  opens the mic. With ``speak=True`` the typed reply is also synthesized and
+  played after ``ReplyFinished`` (Stop cancels it; the mic is never opened for
+  typed replies).
 * Errors are reported with user-safe messages via ``ErrorOccurred``; recoverable
   reply/TTS/STT errors show the ERROR state for ``error_display_s`` seconds and
   then return to LISTENING (or IDLE for text-only turns). Failures that make
@@ -62,6 +65,7 @@ _CMD_SEND_TEXT = "send_text"
 _CMD_REGENERATE = "regenerate"
 _CMD_STOP_RESPONSE = "stop_response"
 _CMD_SET_MUTED = "set_muted"
+_CMD_WARMUP_TTS = "warmup_tts"
 _CMD_SHUTDOWN = "shutdown"
 
 _SILENCE = np.zeros(CHUNK_SIZE, dtype=np.float32)
@@ -171,19 +175,24 @@ class Assistant:
         self._ensure_worker()
         self._submit((_CMD_RESTART,))
 
-    def send_text(self, text: str, history: Sequence[dict] | None = None) -> None:
+    def send_text(self, text: str, history: Sequence[dict] | None = None, *, speak: bool = False) -> None:
         cleaned = (text or "").strip()
         if not cleaned:
             return
         self._ensure_worker()
-        self._submit((_CMD_SEND_TEXT, cleaned, _copy_history(history)))
+        self._submit((_CMD_SEND_TEXT, cleaned, _copy_history(history), bool(speak)))
 
-    def regenerate(self, history: Sequence[dict] | None) -> None:
+    def regenerate(self, history: Sequence[dict] | None, *, speak: bool = False) -> None:
         copied = _copy_history(history)
         if not copied:
             return
         self._ensure_worker()
-        self._submit((_CMD_REGENERATE, copied))
+        self._submit((_CMD_REGENERATE, copied, bool(speak)))
+
+    def warmup_tts(self) -> None:
+        """Start the speech worker in the background without loading ASR models."""
+        self._ensure_worker()
+        self._submit((_CMD_WARMUP_TTS,))
 
     def stop_response(self) -> None:
         if self._worker is None:
@@ -304,9 +313,11 @@ class Assistant:
             else:
                 self._pending_start = True
         elif kind == _CMD_SEND_TEXT:
-            self._handle_text_request(command[1], command[2], regenerate=False)
+            self._handle_text_request(command[1], command[2], regenerate=False, speak=command[3])
         elif kind == _CMD_REGENERATE:
-            self._handle_text_request(None, command[1], regenerate=True)
+            self._handle_text_request(None, command[1], regenerate=True, speak=command[2])
+        elif kind == _CMD_WARMUP_TTS:
+            self._start_tts_worker()
         elif kind == _CMD_STOP_RESPONSE:
             cancel = self._active_cancel
             if cancel is not None:
@@ -433,15 +444,28 @@ class Assistant:
             self._stt.ensure_loaded()
             if self._shutdown_event.is_set():
                 return
-            with self._tts_lifecycle_lock:
-                if self._shutdown_event.is_set():
-                    return
-                self._tts.start()
+            self._start_tts_worker()
         except Exception as exc:
             logger.warning("Model warmup failed: %s", exc)
 
+    def _start_tts_worker(self) -> None:
+        """Start the persistent speech worker if needed (guarded against shutdown)."""
+        try:
+            with self._tts_lifecycle_lock:
+                if not self._shutdown_event.is_set():
+                    self._tts.start()
+        except Exception as exc:
+            logger.warning("Speech worker warmup failed: %s", exc)
+
     # ------------------------------------------------------------ text requests
-    def _handle_text_request(self, user_text: str | None, history: list[dict], *, regenerate: bool) -> None:
+    def _handle_text_request(
+        self,
+        user_text: str | None,
+        history: list[dict],
+        *,
+        regenerate: bool,
+        speak: bool = False,
+    ) -> None:
         if self._active_cancel is not None:
             return
         if regenerate and not history:
@@ -451,9 +475,11 @@ class Assistant:
             token = None
         cancel_ev = self._begin_reply()
         try:
-            status, _reply = self._generate_reply(
+            status, reply = self._generate_reply(
                 None if regenerate else user_text, history, cancel_ev, token
             )
+            if status == "ok" and speak and reply:
+                status = self._speak_text_reply(reply, cancel_ev, token)
         finally:
             self._end_reply()
         if status == "cancelled":
@@ -782,6 +808,53 @@ class Assistant:
             Path(path).unlink(missing_ok=True)
         except Exception:
             pass
+
+    # ------------------------------------------------- spoken typed replies
+    def _speak_text_reply(self, text: str, cancel_ev: threading.Event, token: threading.Event | None) -> str:
+        """Synthesize and play a typed reply; the microphone is never opened."""
+        self._set_state(AssistantState.GENERATING_SPEECH)
+        tts_status, tts_value = self._synthesize_with_cancel(text, cancel_ev, token)
+        if tts_status == "error":
+            self._active_cancel = None
+            self._fail_and_wait(str(tts_value), token)
+            return "error"
+        if tts_status != "ok":
+            return tts_status  # "cancelled" or "ended"
+        return self._play_text_audio(tts_value, cancel_ev, token)
+
+    def _play_text_audio(self, tts_result: Any, cancel_ev: threading.Event, token: threading.Event | None) -> str:
+        """Play a synthesized typed reply to the end or until Stop/shutdown."""
+        path = Path(tts_result.path)
+        self._set_state(AssistantState.SPEAKING)
+        try:
+            try:
+                self._audio.play_file(path)
+            except VoiceError as exc:
+                self._active_cancel = None
+                self._fail_and_wait(str(exc), token)
+                return "error"
+            started = time.monotonic()
+            saw_playing = False
+            while True:
+                self._pump_commands()
+                if not self._session_alive(token):
+                    return "ended"
+                if cancel_ev.is_set():
+                    return "cancelled"
+                if self._audio.is_playing():
+                    saw_playing = True
+                elif saw_playing or (time.monotonic() - started) > 0.12:
+                    return "ok"
+                time.sleep(self._sleep_s)
+        finally:
+            try:
+                self._audio.stop_playback()
+            except Exception:
+                pass
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
     # ------------------------------------------------------- playback / barge-in
     def _play_with_barge_in(self, tts_result: Any, cancel_ev: threading.Event, token: threading.Event) -> tuple[str, np.ndarray | None]:

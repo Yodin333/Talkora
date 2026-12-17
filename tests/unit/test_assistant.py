@@ -16,6 +16,7 @@ import soundfile as sf
 from app.ai.providers.base import ChatProvider, ProviderRateLimitError
 from app.core.assistant import Assistant
 from app.core.events import (
+    AssistantState,
     ErrorOccurred,
     ReplyDelta,
     ReplyFinished,
@@ -24,7 +25,13 @@ from app.core.events import (
     UserUtterance,
 )
 from app.voice.audio_manager import AudioManager
-from app.voice.errors import MicrophoneError, SpeechToTextError, TTSCancelled, TTSError
+from app.voice.errors import (
+    MicrophoneError,
+    PlaybackError,
+    SpeechToTextError,
+    TTSCancelled,
+    TTSError,
+)
 from app.voice.microphone import CHUNK_SIZE
 from app.voice.speech_to_text import TranscriptionResult
 from app.voice.text_to_speech import TTSResult
@@ -99,8 +106,11 @@ class FakePlayback:
         self.playing = False
         self.stops = 0
         self.closed = False
+        self.error: Exception | None = None
 
     def play(self, audio, sample_rate) -> None:
+        if self.error is not None:
+            raise self.error
         self.played.append((audio, sample_rate))
         self.playing = True
 
@@ -367,6 +377,156 @@ def test_empty_text_is_ignored(make_harness):
     time.sleep(0.08)
     assert h.events == []
     assert h.provider.calls == []
+
+
+# ----------------------------------------------------- text + spoken replies
+def test_text_turn_with_speak_plays_reply_without_opening_microphone(make_harness):
+    h = make_harness(replies=["声に出す返事です。"])
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    h.assistant.send_text("声で答えて", history, speak=True)
+
+    assert h.wait_state("speaking"), h.state_tuples()
+    assert wait_until(lambda: h.playback.playing and len(h.playback.played) == 1)
+    finished = h.of(ReplyFinished)
+    assert len(finished) == 1
+    assert finished[0].text == "声に出す返事です。" and finished[0].cancelled is False
+    assert h.states() == ["thinking", "generating_speech", "speaking"]
+    assert h.tts.calls == [("声に出す返事です。", "jf_alpha", 1.0, "j")]
+    assert h.playback.played[0][1] == 24000
+    assert h.tts.paths[0].exists()
+
+    # Typed messages are never echoed as voice utterances; the mic stays closed.
+    assert h.of(UserUtterance) == []
+    assert h.mic.started == 0
+    assert not h.audio.input_active()
+
+    # Reply events arrive before speech starts.
+    kinds = [type(e).__name__ for e in h.events]
+    speech_state_index = next(
+        i
+        for i, e in enumerate(h.events)
+        if isinstance(e, StateChanged) and e.state is AssistantState.GENERATING_SPEECH
+    )
+    assert kinds.index("ReplyStarted") < kinds.index("ReplyDelta") < kinds.index("ReplyFinished")
+    assert kinds.index("ReplyFinished") < speech_state_index
+
+    # Playback ends naturally -> idle and the temporary WAV is deleted.
+    h.playback.finish()
+    assert h.wait_state("idle"), h.state_tuples()
+    assert wait_until(lambda: not h.tts.paths[0].exists())
+    assert h.states() == ["thinking", "generating_speech", "speaking", "idle"]
+    assert h.of(ErrorOccurred) == []
+    assert h.mic.started == 0
+
+
+def test_regenerate_with_speak_plays_new_reply(make_harness):
+    h = make_harness(replies=["もう一度、声で。"])
+    history = [{"role": "user", "content": "最初の質問"}]
+    h.assistant.regenerate(history, speak=True)
+
+    assert h.wait_state("speaking"), h.state_tuples()
+    assert wait_until(lambda: h.playback.playing)
+    assert h.tts.calls == [("もう一度、声で。", "jf_alpha", 1.0, "j")]
+    assert h.provider.calls[0][1:] == history
+    assert h.mic.started == 0
+
+    h.playback.finish()
+    assert h.wait_state("idle"), h.state_tuples()
+    assert wait_until(lambda: not h.tts.paths[0].exists())
+    assert h.mic.started == 0
+
+
+def test_stop_cancels_spoken_text_reply_and_returns_to_idle(make_harness):
+    h = make_harness(replies=["長い返事です。"])
+    h.assistant.send_text("話して", [], speak=True)
+    assert h.wait_state("speaking"), h.state_tuples()
+    assert wait_until(lambda: h.playback.playing)
+    wav = h.tts.paths[0]
+
+    h.assistant.stop_response()
+    assert wait_until(lambda: "interrupted" in h.states(), timeout=3.0), h.state_tuples()
+    assert h.playback.stops >= 1
+    assert not h.playback.playing
+    assert h.wait_state("idle"), h.state_tuples()
+    assert wait_until(lambda: not wav.exists())
+
+    # The reply text itself was complete; Stop only cancels the speech.
+    finished = h.of(ReplyFinished)
+    assert len(finished) == 1 and finished[0].text == "長い返事です。" and finished[0].cancelled is False
+    assert h.of(ErrorOccurred) == []
+    assert h.mic.started == 0
+
+
+def test_stop_during_text_speech_synthesis_ends_without_playback(make_harness):
+    h = make_harness(replies=["時間のかかる返事"])
+    h.tts.gate = threading.Event()
+    h.assistant.send_text("話して", [], speak=True)
+    assert h.wait_state("generating_speech"), h.state_tuples()
+    assert h.wait_event(lambda e: isinstance(e, ReplyFinished))
+
+    h.assistant.stop_response()
+    assert wait_until(lambda: "interrupted" in h.states(), timeout=3.0), h.state_tuples()
+    assert h.wait_state("idle"), h.state_tuples()
+    assert h.playback.played == []
+    assert h.tts.paths == []
+    assert h.of(ErrorOccurred) == []
+    h.tts.gate.set()
+
+
+def test_spoken_text_reply_tts_error_shows_error_then_idle(make_harness):
+    h = make_harness(replies=["音声にできない返事"])
+    h.tts.error = TTSError("Speech generation failed. Please try again.")
+    h.assistant.send_text("話して", [], speak=True)
+
+    assert h.wait_state("error"), h.state_tuples()
+    assert h.of(ErrorOccurred)[0].message == "Speech generation failed. Please try again."
+    assert h.of(ReplyFinished)[0].text == "音声にできない返事"
+    kinds = [type(e).__name__ for e in h.events]
+    assert kinds.index("ReplyFinished") < kinds.index("ErrorOccurred")
+    assert h.wait_state("idle"), h.state_tuples()
+    assert h.tts.calls == [("音声にできない返事", "jf_alpha", 1.0, "j")]
+    assert h.playback.played == []
+    assert h.mic.started == 0
+
+
+def test_spoken_text_reply_playback_error_shows_error_then_idle(make_harness):
+    h = make_harness(replies=["再生できない返事"])
+    h.playback.error = PlaybackError("Could not play audio through the speaker. Check the output device.")
+    h.assistant.send_text("話して", [], speak=True)
+
+    assert h.wait_event(lambda e: isinstance(e, ErrorOccurred))
+    assert "speaker" in h.of(ErrorOccurred)[0].message.lower()
+    wav = h.tts.paths[0]
+    assert wait_until(lambda: not wav.exists())
+    assert h.wait_state("idle"), h.state_tuples()
+    assert h.mic.started == 0
+
+
+def test_spoken_text_reply_during_voice_session_returns_to_listening(make_harness):
+    h = make_harness(replies=["セッション中の返事"], stt_texts=[])
+    _start_listening(h)
+
+    h.assistant.send_text("文字で質問", [], speak=True)
+    assert h.wait_state("speaking"), h.state_tuples()
+    assert wait_until(lambda: h.playback.playing)
+    assert h.tts.calls == [("セッション中の返事", "jf_alpha", 1.0, "j")]
+
+    h.playback.finish()
+    assert h.wait_state("listening"), h.state_tuples()
+    assert h.mic.active
+    assert h.mic.started == 1
+    assert h.of(UserUtterance) == []
+
+
+def test_warmup_tts_starts_speech_worker_only(make_harness):
+    h = make_harness()
+    h.assistant.warmup_tts()
+    assert wait_until(lambda: h.tts.started)
+    time.sleep(0.05)
+    assert h.mic.started == 0
+    assert h.vad.loaded is False
+    assert h.stt.loaded is False
+    assert h.events == []
 
 
 # ----------------------------------------------------------------- voice turns

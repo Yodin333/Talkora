@@ -53,6 +53,17 @@ Update after every meaningful work session.
 - [~] Evaluation notes: echo/noise behaviour on speakers vs headphones; mic sensitivity settings — notes/baseline written in `docs/TESTING.md`; live speaker-vs-headphone comparison and user-facing mic sensitivity controls (Stage 7) still pending
 - [~] Integration tests with mocks + manual hardware test record — 3 UI→bridge→Assistant integration tests + real model/device smoke + live Groq text/voice/barge-in with real models (synthetic mic audio) recorded in `docs/TESTING.md`; human microphone voice loop and speakers-vs-headphones barge-in comparison still pending
 
+## Stage 3 follow-up — Reply mode: Text only / Text + voice ✅
+
+- [x] Composer reply-mode toggle: “Text only” (default) ↔ “Text + voice” with `volume-x`/`volume-2` icons; captured at send/retry, disabled while busy (`chat_composer.py`, new `assets/icons/volume-2.svg`)
+- [x] `speak` flag through `EngineBridge.send_text/regenerate` → `Assistant.send_text/regenerate(..., *, speak=False)`; typed replies with `speak=True` run reply → GENERATING_SPEECH → `_synthesize_with_cancel` → SPEAKING → `_play_text_audio` → IDLE without ever opening the microphone
+- [x] Stop cancels spoken typed replies during synthesis or playback (WAV deleted, INTERRUPTED → IDLE); TTS/playback errors show ERROR then return to IDLE; works inside an active voice session (returns to LISTENING)
+- [x] `warmup_tts` command pre-starts only the speech worker when the toggle is switched on (no VAD/Whisper/mic)
+- [x] `ChatPage` keeps the composer busy with Stop after `ReplyFinished` until speech finishes; Retry uses the current toggle; error bubbles stay display-only; text-only default unchanged
+- [x] Tests: +15 (assistant 25→33, UI smoke 30→34, UI↔engine integration 3→6) = **110 passed**
+- [x] Live real-model smoke (real Groq + real Kokoro worker, guarded fake playback, no mic): text+voice reply, natural end, Stop during speech (0.02 s interrupt), no leftover WAVs — recorded in `docs/TESTING.md` / `docs/DEVELOPMENT_STATUS.md`
+- [x] Docs updated (`DECISIONS.md` D-024, `TESTING.md`, `DEVELOPMENT_STATUS.md`, `HANDOFF.md`, `CHANGELOG.md`, `ARCHITECTURE.md`, `README.md`, `AGENTS.md`)
+
 ## Stage 4 — Streaming pipeline (next)
 
 - [ ] Groq streaming response with cancellation

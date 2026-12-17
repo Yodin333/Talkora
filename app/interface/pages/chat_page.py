@@ -38,6 +38,10 @@ def _short_title(text: str) -> str:
 class ChatPage(QWidget):
     voice_mode_requested = Signal()
     history_changed = Signal(list)
+    speak_replies_changed = Signal(bool)
+
+    # Engine states that mean a spoken typed reply is no longer in progress.
+    _SPEECH_END_STATES = ("idle", "interrupted", "error", "listening")
 
     def __init__(
         self,
@@ -59,6 +63,8 @@ class ChatPage(QWidget):
         self._stream_bubble: MessageBubble | None = None
         self._stream_message: MockMessage | None = None
         self._stream_error_text = ""
+        # True while a text+voice turn waits for the engine to finish speaking.
+        self._speech_after_reply = False
 
         self._build_ui()
         self._store.conversations_changed.connect(self._on_store_changed)
@@ -124,6 +130,7 @@ class ChatPage(QWidget):
         self._composer.send_requested.connect(self._on_send_requested)
         self._composer.stop_requested.connect(self.stop_generation)
         self._composer.voice_mode_requested.connect(self.voice_mode_requested)
+        self._composer.speak_replies_changed.connect(self.speak_replies_changed)
         composer_row.addStretch(1)
         composer_row.addWidget(self._composer, 100)
         composer_row.addStretch(1)
@@ -231,7 +238,7 @@ class ChatPage(QWidget):
         self._stream_bubble.setVisible(True)
         self._scroll_to_bottom()
 
-    def on_reply_finished(self, text: str, cancelled: bool = False) -> None:  # noqa: ARG002
+    def on_reply_finished(self, text: str, cancelled: bool = False) -> None:
         bubble = self._stream_bubble
         message = self._stream_message
         error_text = self._stream_error_text
@@ -239,6 +246,7 @@ class ChatPage(QWidget):
         self._stream_message = None
         self._stream_error_text = ""
         if bubble is None or message is None:
+            self._speech_after_reply = False
             self._set_busy(False)
             return
 
@@ -253,19 +261,34 @@ class ChatPage(QWidget):
                 conversation.updated_at = datetime.now()
                 self._store.notify_conversations_changed()
             self._emit_history()
+            if self._speech_after_reply and not cancelled:
+                # The text reply is final; the engine now speaks it (GENERATING_SPEECH
+                # -> SPEAKING). Keep the composer busy with Stop until it returns to a
+                # resting state (see on_engine_state), so a new message can't race it.
+                self._scroll_to_bottom()
+                return
+            self._speech_after_reply = False
         elif error_text:
             # Keep the error message visible, but never send it back as assistant history.
             message.content = ""
             bubble.set_content(error_text)
             bubble.setVisible(True)
             bubble.set_retry_visible(True)
+            self._speech_after_reply = False
         else:
             self._remove_entry(bubble)
             conversation = self._current_conversation()
             if conversation is not None and conversation.messages and conversation.messages[-1] is message:
                 conversation.messages.pop()
+            self._speech_after_reply = False
         self._set_busy(False)
         self._scroll_to_bottom()
+
+    def on_engine_state(self, state: str, detail: str = "") -> None:  # noqa: ARG002
+        """Release the composer once a text+voice reply finished speaking."""
+        if self._speech_after_reply and state in self._SPEECH_END_STATES:
+            self._speech_after_reply = False
+            self._set_busy(False)
 
     def on_error_occurred(self, message: str) -> None:
         if self._stream_message is None or self._stream_bubble is None:
@@ -327,6 +350,7 @@ class ChatPage(QWidget):
         self._stream_bubble = None
         self._stream_message = None
         self._stream_error_text = ""
+        self._speech_after_reply = False
         self._set_busy(False)
 
     def _on_send_requested(self, text: str) -> None:
@@ -346,8 +370,10 @@ class ChatPage(QWidget):
         self._store.notify_conversations_changed()
         self._emit_history()
         self._scroll_to_bottom()
+        speak = self._composer.speak_replies()
+        self._speech_after_reply = speak
         self._set_busy(True)
-        self._bridge.send_text(text, history_before)
+        self._bridge.send_text(text, history_before, speak=speak)
 
     def _on_retry(self, bubble: MessageBubble) -> None:
         if self._busy:
@@ -369,8 +395,10 @@ class ChatPage(QWidget):
         self._store.notify_conversations_changed()
         history_before = self.history()
         self._emit_history()
+        speak = self._composer.speak_replies()
+        self._speech_after_reply = speak
         self._set_busy(True)
-        self._bridge.regenerate(history_before)
+        self._bridge.regenerate(history_before, speak=speak)
 
     def _on_store_changed(self) -> None:
         if self._conversation_id is not None and self._store.get_conversation(self._conversation_id) is None:

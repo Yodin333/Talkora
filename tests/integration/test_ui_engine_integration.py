@@ -24,6 +24,7 @@ from app.interface.bridge import EngineBridge
 from app.interface.main_window import MainWindow, configure_application
 from app.interface.themes.manager import ThemeManager
 from app.voice.audio_manager import AudioManager
+from app.voice.errors import TTSError
 from tests.unit.test_assistant import (
     SILENCE,
     VAD_CONFIG,
@@ -158,6 +159,105 @@ def test_text_turn_end_to_end_through_ui(make_stack):
         {"role": "assistant", "content": "こんにちは！元気ですよ。"},
         {"role": "user", "content": "本当に？"},
     ]
+
+
+def test_text_plus_voice_turn_end_to_end_through_ui(make_stack):
+    stack = make_stack(replies=["声に出して答えます。"])
+    chat = stack.window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    QApplication.processEvents()
+
+    # Turning the mode on pre-starts the speech worker without loading ASR models.
+    composer.speak_button().click()
+    QApplication.processEvents()
+    assert stack.pump_until(lambda: stack.tts.started)
+    assert stack.vad.loaded is False
+    assert stack.stt.loaded is False
+    assert stack.mic.started == 0
+
+    composer._input.setPlainText("声で答えて")
+    composer.send_button().click()
+    QApplication.processEvents()
+
+    assert stack.pump_until(
+        lambda: stack.playback.playing
+        and stack.window.voice_page().state == "speaking"
+        and len(chat._entries) == 2
+    ), stack.window.voice_page().state
+    message, bubble = chat._entries[-1]
+    assert message.content == "声に出して答えます。"
+    assert bubble._text.text() == "声に出して答えます。"
+    assert chat.history()[-1] == {"role": "assistant", "content": "声に出して答えます。"}
+    assert stack.provider.calls[0][1:] == [{"role": "user", "content": "声で答えて"}]
+    assert stack.tts.calls == [("声に出して答えます。", "jf_alpha", 1.0, "j")]
+    assert stack.playback.played and stack.playback.played[0][1] == 24000
+
+    # While the reply is being spoken the composer stays busy with Stop.
+    assert composer.is_busy()
+    assert composer.start_stop_button().isVisible()
+    assert not composer.speak_button().isEnabled()
+    wav = stack.tts.paths[0]
+    assert wav.exists()
+
+    # Natural end of playback returns the engine to idle and releases the composer.
+    stack.playback.finish()
+    assert stack.pump_until(lambda: not composer.is_busy())
+    assert stack.window.voice_page().state == "idle"
+    assert stack.pump_until(lambda: not wav.exists())
+    assert stack.mic.started == 0
+    assert stack.bridge.snapshot_history() == [
+        {"role": "user", "content": "声で答えて"},
+        {"role": "assistant", "content": "声に出して答えます。"},
+    ]
+
+
+def test_text_plus_voice_stop_end_to_end_through_ui(make_stack):
+    stack = make_stack(replies=["止められる返事"])
+    chat = stack.window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    QApplication.processEvents()
+    composer.speak_button().click()
+    QApplication.processEvents()
+
+    composer._input.setPlainText("話して")
+    composer.send_button().click()
+    assert stack.pump_until(lambda: stack.playback.playing and composer.is_busy())
+    wav = stack.tts.paths[0]
+
+    composer.start_stop_button().click()
+    QApplication.processEvents()
+    assert stack.pump_until(lambda: stack.playback.stops >= 1 and not composer.is_busy())
+    assert stack.pump_until(
+        lambda: stack.window.voice_page().state == "idle" and not wav.exists()
+    )
+    assert stack.mic.started == 0
+    assert len(chat._entries) == 2
+    assert chat._entries[-1][0].content == "止められる返事"
+
+
+def test_text_plus_voice_tts_error_end_to_end_through_ui(make_stack):
+    stack = make_stack(replies=["返事は届く"])
+    stack.tts.error = TTSError("Speech generation failed. Please try again.")
+    chat = stack.window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    QApplication.processEvents()
+    composer.speak_button().click()
+    QApplication.processEvents()
+
+    composer._input.setPlainText("音声で失敗")
+    composer.send_button().click()
+    assert stack.pump_until(lambda: len(chat._entries) == 2 and not composer.is_busy())
+    assert stack.pump_until(lambda: stack.window.voice_page().state == "idle")
+    message, bubble = chat._entries[-1]
+    assert message.content == "返事は届く"
+    assert bubble._text.text() == "返事は届く"
+    assert chat.history()[-1] == {"role": "assistant", "content": "返事は届く"}
+    assert stack.playback.played == []
+    assert stack.mic.started == 0
+    assert composer.send_button().isVisible()
 
 
 def test_voice_turn_end_to_end_through_ui(make_stack):

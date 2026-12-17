@@ -1,4 +1,8 @@
-"""Message composer: auto-focused input, mic, voice mode, send and stop."""
+"""Message composer: auto-focused input, mic, voice mode, reply mode, send and stop.
+
+Besides opening Voice mode, typed messages can be answered either as text only
+(default) or as text + spoken voice using the reply-mode toggle.
+"""
 
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ class ChatComposer(QFrame):
     send_requested = Signal(str)
     stop_requested = Signal()
     voice_mode_requested = Signal()
+    speak_replies_changed = Signal(bool)
 
     def __init__(self, theme: ThemeManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -76,12 +81,23 @@ class ChatComposer(QFrame):
         apply_button_icon(self._voice_btn, "audio-lines", "secondary", theme, 16)
         row.addWidget(self._voice_btn)
 
+        # Reply mode for typed messages: text only (default) or text + spoken voice.
+        self._speak_btn = QPushButton("Text only", self)
+        self._speak_btn.setProperty("variant", "secondary")
+        self._speak_btn.setCheckable(True)
+        self._speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._speak_btn.setIconSize(QSize(16, 16))
+        self._speak_btn.setAccessibleName("Speak replies aloud")
+        self._speak_btn.toggled.connect(self._on_speak_toggled)
+        self._configure_speak_button(False)
+        row.addWidget(self._speak_btn)
+
         row.addStretch(1)
 
         self._stop_btn = QPushButton("Stop", self)
         self._stop_btn.setProperty("variant", "secondary")
         self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._stop_btn.setToolTip("Stop generating the current response")
+        self._stop_btn.setToolTip("Stop the current reply or speech")
         self._stop_btn.setIconSize(QSize(14, 14))
         self._stop_btn.clicked.connect(self.stop_requested)
         apply_button_icon(self._stop_btn, "stop", "error", theme, 14)
@@ -105,10 +121,19 @@ class ChatComposer(QFrame):
         self._busy = busy
         self._stop_btn.setVisible(busy)
         self._send_btn.setVisible(not busy)
+        # The reply mode is captured when a message is sent.
+        self._speak_btn.setEnabled(not busy)
         self._update_send_enabled()
 
     def is_busy(self) -> bool:
         return self._busy
+
+    def speak_replies(self) -> bool:
+        """True when typed replies should also be spoken aloud."""
+        return self._speak_btn.isChecked()
+
+    def speak_button(self) -> QPushButton:
+        return self._speak_btn
 
     def text(self) -> str:
         return self._input.toPlainText()
@@ -135,6 +160,27 @@ class ChatComposer(QFrame):
                 self.setProperty("focused", False)
                 repolish(self)
         return super().eventFilter(watched, event)
+
+    def _on_speak_toggled(self, checked: bool) -> None:
+        self._configure_speak_button(checked)
+        self.speak_replies_changed.emit(checked)
+
+    def _configure_speak_button(self, checked: bool) -> None:
+        if checked:
+            self._speak_btn.setText("Text + voice")
+            self._speak_btn.setToolTip("Replies are shown as text and spoken aloud. Click for text only.")
+            self._speak_btn.setAccessibleDescription("Replies are shown as text and spoken aloud.")
+        else:
+            self._speak_btn.setText("Text only")
+            self._speak_btn.setToolTip("Replies are text only. Click to also hear them spoken aloud.")
+            self._speak_btn.setAccessibleDescription("Replies are shown as text only.")
+        apply_button_icon(
+            self._speak_btn,
+            "volume-2" if checked else "volume-x",
+            "accent" if checked else "secondary",
+            self._theme,
+            16,
+        )
 
     def _update_send_enabled(self) -> None:
         has_text = bool(self._input.toPlainText().strip())

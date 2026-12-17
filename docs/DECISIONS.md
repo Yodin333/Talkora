@@ -323,3 +323,42 @@ without being printed, the file is listed in `.gitignore` (verified with
 `git check-ignore -v .env`), and `git status` stays clean of it. Only
 `.env.example` is tracked. Tests never read this key (they use
 `monkeypatch.delenv` / explicit fake keys).
+
+## D-024 — Typed replies: Text only (default) or Text + voice
+**Date:** 2026-12-17 · **Status:** Accepted
+
+User request: when writing a message in text, be able to choose whether the
+reply is text only or both text and spoken voice.
+
+- **UI:** `ChatComposer` has a checkable reply-mode button next to Voice mode:
+  “Text only” (default, `volume-x` icon) ↔ “Text + voice” (`volume-2` icon;
+  new `assets/icons/volume-2.svg`). The choice is captured when a message is
+  sent or retried and the button is disabled while a turn is busy. It is kept
+  in memory for the app session; persisting it belongs to Stage 7 settings.
+- **Engine API:** `Assistant.send_text(text, history, *, speak=False)`,
+  `Assistant.regenerate(history, *, speak=False)`, `EngineBridge.send_text` /
+  `regenerate` forward the flag unchanged from `ChatPage`.
+- **Text-only (default):** unchanged — THINKING → reply events → IDLE; no TTS,
+  no playback, microphone never opened.
+- **Text + voice:** the reply still finishes first (`ReplyFinished(text, False)`
+  is emitted before speech, so the chat bubble finalizes and history updates).
+  Then the engine runs GENERATING_SPEECH → `_synthesize_with_cancel()` →
+  SPEAKING → `_play_text_audio()` → IDLE (or LISTENING if a voice session is
+  active). The microphone is **never opened** for typed replies, and there is
+  no barge-in (Stop cancels synthesis/playback via the existing
+  `stop_response` command). TTS/playback errors use the normal recoverable
+  ERROR path (`ErrorOccurred` + ERROR for `error_display_s` → IDLE). The temp
+  WAV is deleted in `finally` and late cancelled results are discarded.
+- **Composer busy state:** with `speak=True`, `ChatPage` keeps the composer
+  busy (Stop visible, reply-mode toggle disabled) after `ReplyFinished` until
+  the engine reaches a resting state (`idle`, `interrupted`, `error`,
+  `listening`), preventing a new message from racing the speech. Text-only
+  turns clear busy on `ReplyFinished` as before.
+- **Warmup:** switching the toggle on sends `warmup_tts`, a new Assistant
+  command that starts only the speech worker (`tts.start()` under
+  `_tts_lifecycle_lock`) without loading VAD/Whisper or opening the mic, so
+  the first spoken typed reply loads faster (Kokoro pipeline still loads on
+  first synthesis; measured 27.47 s to SPEAKING in the live smoke).
+- **Trade-off:** spoken typed replies are non-streaming in Stage 3 (the whole
+  reply is synthesized after it completes), like voice turns; Stage 4
+  streaming/sentence queue will apply to both paths.

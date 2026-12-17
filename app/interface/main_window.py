@@ -135,11 +135,13 @@ class MainWindow(QMainWindow):
 
         # Chat page <-> engine
         chat.history_changed.connect(self._bridge.set_history)
+        chat.speak_replies_changed.connect(self._on_speak_replies_changed)
         self._bridge.user_utterance.connect(chat.on_user_utterance)
         self._bridge.reply_started.connect(chat.on_reply_started)
         self._bridge.reply_delta.connect(chat.on_reply_delta)
         self._bridge.reply_finished.connect(chat.on_reply_finished)
         self._bridge.error_occurred.connect(chat.on_error_occurred)
+        self._bridge.state_changed.connect(chat.on_engine_state)
 
         # Voice page <-> engine
         self._bridge.state_changed.connect(voice.set_state)
@@ -208,6 +210,11 @@ class MainWindow(QMainWindow):
         chat: ChatPage = self._pages["chat"]  # type: ignore[assignment]
         chat.load_conversation(conversation_id)
         self.show_page("chat")
+
+    def _on_speak_replies_changed(self, enabled: bool) -> None:
+        # Pre-start the speech worker so the first spoken text reply loads faster.
+        if enabled:
+            self._bridge.warmup_tts()
 
     def _show_voice_page(self) -> None:
         self.show_page("voice")

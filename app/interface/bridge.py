@@ -84,13 +84,16 @@ class EngineBridge(QObject):
     def restart_session(self) -> None:
         self._assistant.restart_session()
 
-    def send_text(self, text: str, history: Sequence[dict] | None = None) -> None:
+    def send_text(self, text: str, history: Sequence[dict] | None = None, *, speak: bool = False) -> None:
         data = self.snapshot_history() if history is None else list(history)
-        self._assistant.send_text(text, data)
+        self._assistant.send_text(text, data, speak=bool(speak))
 
-    def regenerate(self, history: Sequence[dict] | None = None) -> None:
+    def regenerate(self, history: Sequence[dict] | None = None, *, speak: bool = False) -> None:
         data = self.snapshot_history() if history is None else list(history)
-        self._assistant.regenerate(data)
+        self._assistant.regenerate(data, speak=bool(speak))
+
+    def warmup_tts(self) -> None:
+        self._assistant.warmup_tts()
 
     def stop_response(self) -> None:
         self._assistant.stop_response()

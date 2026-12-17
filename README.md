@@ -9,9 +9,11 @@ history and personal memory.
 > **Current status: Stages 0–3 implemented — live text chat + Voice mode
 > (non-streaming voice engine).** Chat and Voice mode use the real engine
 > (Groq, Silero VAD, Faster-Whisper, Kokoro TTS) when `GROQ_API_KEY` is set in
-> `.env`; without a key Voice mode shows a clear missing-key message. Chat
-> history, Memory and Activity still use in-memory sample data, and streaming
-> speech arrives in Stage 4. See
+> `.env`; without a key Voice mode shows a clear missing-key message. Typed
+> messages are answered as text only by default, or as text + spoken voice
+> with the composer’s “Text only / Text + voice” toggle. Chat history, Memory
+> and Activity still use in-memory sample data, and streaming speech arrives
+> in Stage 4. See
 > [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
 > [`docs/TASKS.md`](docs/TASKS.md).
 

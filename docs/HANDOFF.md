@@ -10,13 +10,16 @@ Stages 0–3 are implemented. The desktop app now has a **live (non-streaming)
 text and voice engine** behind the Stage 2 UI:
 
 - Chat page → `EngineBridge` → `Assistant` → `GroqProvider` (`complete()`).
+- Typed replies are text-only by default; the composer toggle “Text only /
+  Text + voice” can also speak the reply via Kokoro after the text is final,
+  without opening the microphone (Stop cancels speech; D-024).
 - Voice page → real mic capture → Silero VAD → Faster-Whisper → Groq → Kokoro
   worker subprocess → speaker playback, with voice barge-in, Stop, Mute,
   Try again.
 - History/Memory/Activity pages and the conversation store are still in-memory
   mock data (Stages 6/7).
 
-**Tests: 95 passed** (92 unit + 3 integration, all with fakes, no hardware/key
+**Tests: 110 passed** (104 unit + 6 integration, all with fakes, no hardware/key
 needed).
 **Real-engine smoke passed** (Silero, Whisper, Kokoro worker, real mic open/read,
 real playback, real bootstrap + UI wiring with no key).
@@ -26,7 +29,10 @@ UI→bridge→engine (Japanese 8.11 s cold, English follow-up 0.61 s using histo
 real-model voice loop (Kokoro-synthesized question fed through a fake mic →
 Silero → Whisper → Groq → Kokoro reply → fake playback); and barge-in with real
 models (playback stopped, `interrupted`, full new utterance captured, English
-reply spoken). Details in `docs/TESTING.md`.
+reply spoken). A real-model **typed text+voice** smoke (real Groq + Kokoro,
+guarded fake playback, no mic) also passed: `ReplyFinished` 1.77 s, `speaking`
+27.47 s cold (Kokoro load), 7.22 s audio → idle; Stop during speech →
+`interrupted` in 0.02 s → idle; no leftover WAVs. Details in `docs/TESTING.md`.
 
 **Still pending from Stage 3 (human hardware, non-blocking for Stage 4):** a
 person speaking into the real microphone in the GUI with real audible playback,
@@ -53,9 +59,10 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
     `system_prompt`, `max_history=20`, `error_display_s=2.0`,
     `interrupted_display_s=0.5`, `poll_interval_s=0.05`, `command_queue_size=64`.
   - commands: `add_listener/remove_listener`, `set_history_provider`,
-    `start_session/stop_session/restart_session`, `send_text(text, history)`,
-    `regenerate(history)`, `stop_response`, `set_muted(bool)`,
-    `shutdown(timeout=6.0)`, property `state`.
+    `start_session/stop_session/restart_session`,
+    `send_text(text, history, *, speak=False)`,
+    `regenerate(history, *, speak=False)`, `warmup_tts()`, `stop_response`,
+    `set_muted(bool)`, `shutdown(timeout=6.0)`, property `state`.
   - Worker thread `assistant-worker` owns the state machine; commands go into a
     bounded queue (drop-oldest on overflow). `_pump_commands()` drains it from
     inside poll loops (`_wait`, `_call_provider`, `_synthesize_with_cancel`,
@@ -66,7 +73,12 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
     Cancelled TTS results are unlinked; late provider replies ignored. (The
     Groq HTTP call itself is not aborted until Stage 4 streaming.)
   - Text turn: THINKING → `ReplyStarted` → `ReplyDelta(full)` →
-    `ReplyFinished(text, False)` → IDLE. Never speaks, never touches the mic.
+    `ReplyFinished(text, False)` → IDLE. Text-only by default (never speaks,
+    never touches the mic). With `speak=True` the same turn continues after
+    `ReplyFinished`: GENERATING_SPEECH → `_synthesize_with_cancel()` → SPEAKING
+    → `_play_text_audio()` (no mic, no barge-in; Stop via `stop_response`) →
+    IDLE or LISTENING if a voice session is active; TTS/playback errors →
+    ERROR for `error_display_s` → IDLE; temp WAV deleted in `finally`.
   - Voice turn: snapshot history *before* `UserUtterance` → reply events →
     GENERATING_SPEECH → `tts.synthesize` → SPEAKING → `play_file` with barge-in
     → LISTENING. `ReplyFinished` fires before TTS starts.
@@ -84,6 +96,8 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
     reopens, flushes, resets detector/VAD.
   - Warmup daemon thread on first configured session: `vad.ensure_loaded()` →
     `stt.ensure_loaded()` → `tts.start()` under `_tts_lifecycle_lock`.
+    `warmup_tts()` (composer toggle switched on) starts **only** the speech
+    worker under the same lock — no VAD/Whisper load, no mic.
 - **`bootstrap.py`** — `create_assistant(history_provider=None, *, env_file=None,
   data_dir=None)`: `get_paths().ensure()`, `load_env(...)`, returns `Assistant`
   with real `AudioManager()`, `SileroVadModel()`, `SpeechToText()`,
@@ -156,20 +170,32 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
   `reply_delta(str)`, `reply_finished(str, bool)`, `error_occurred(str)`;
   registers `_on_event` as Assistant listener and `snapshot_history` as
   history provider; `set_history(history)`, `snapshot_history()`, command
-  forwarders, `shutdown()` (removes listener, calls `assistant.shutdown()`).
+  forwarders (`send_text`/`regenerate` with `speak`, `warmup_tts`,
+  `start_session`, `stop_session`, `restart_session`, `stop_response`,
+  `set_muted`), `shutdown()` (removes listener, calls `assistant.shutdown()`).
 - **`pages/chat_page.py`** — `ChatPage(theme, store, bridge)`;
-  `history_changed = Signal(list)`; handlers `on_user_utterance`,
-  `on_reply_started`, `on_reply_delta`, `on_reply_finished`,
-  `on_error_occurred`; `stop_generation()` sends `stop_response`; `_on_retry`
-  pops the last assistant entry and calls `bridge.regenerate(history)`.
+  `history_changed = Signal(list)`, `speak_replies_changed = Signal(bool)`;
+  handlers `on_user_utterance`, `on_reply_started`, `on_reply_delta`,
+  `on_reply_finished`, `on_engine_state`, `on_error_occurred`;
+  `stop_generation()` sends `stop_response`; `_on_retry` pops the last
+  assistant entry and calls `bridge.regenerate(history, speak=...)`. On
+  send/retry `speak = composer.speak_replies()`; with `speak=True` the composer
+  stays busy (Stop visible, toggle disabled) after `ReplyFinished` until the
+  engine reaches `idle`/`interrupted`/`error`/`listening` (`on_engine_state`).
   Demo timers/_DEMO_REPLIES removed. `history()` skips non user/assistant and
   empty-content messages (so error bubbles are display-only).
 - **`pages/voice_page.py`** — signals `chat_requested`, `stop_requested`,
   `restart_requested`, `mute_changed(bool)`; `set_state(key, detail="")`;
   Stop enabled only for `thinking/generating_speech/speaking`; “Try again”
   visible only in `error/offline`; preview grid removed.
+- **`components/chat_composer.py`** — reply-mode toggle `_speak_btn`
+  (“Text only” default with `volume-x` ↔ “Text + voice” with `volume-2`;
+  disabled while busy); emits `speak_replies_changed(bool)`; accessors
+  `speak_replies()`, `speak_button()`. New icon `assets/icons/volume-2.svg`.
 - **`main_window.py`** — `MainWindow(theme, store=None, bridge=None)` (bridge
-  required); wires Chat/Voice ⇄ bridge; entering Voice page calls
+  required); wires Chat/Voice ⇄ bridge (`chat.speak_replies_changed` →
+  `bridge.warmup_tts()` when switched on; `bridge.state_changed` also to
+  `chat.on_engine_state`); entering Voice page calls
   `bridge.start_session()`, leaving calls `stop_session()`;
   `closeEvent` → `bridge.shutdown()`; `run()` does local
   `from app.core.bootstrap import create_assistant`, builds `EngineBridge` +
@@ -184,13 +210,14 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
 ### Tests
 - `tests/unit/test_ai_provider.py` (9), `test_voice_input.py` (10),
   `test_tts_manager.py` (6), `test_speech_to_text.py` (5),
-  `test_assistant.py` (25), rewritten `test_ui_smoke.py` (30, `FakeAssistant` +
+  `test_assistant.py` (33), rewritten `test_ui_smoke.py` (34, `FakeAssistant` +
   real `EngineBridge`), new `tests/integration/test_ui_engine_integration.py`
-  (3, real MainWindow + EngineBridge + Assistant worker + fakes).
+  (6, real MainWindow + EngineBridge + Assistant worker + fakes). The
+  reply-mode follow-up added 15 tests (8 + 4 + 3).
 
 ## Verified in Stage 3
 
-- `.\venv\Scripts\python.exe -m pytest -q` → 95 passed (see `TESTING.md`).
+- `.\venv\Scripts\python.exe -m pytest -q` → 110 passed (see `TESTING.md`).
 - Real smoke: Silero load/P(silence); Kokoro worker 3.05 s audio (first request
   36.9 s incl. pipeline load; follow-up 2.65 s audio in 4.0 s); Whisper
   transcribed Kokoro speech (`ja` p=0.99, 3.7 s); real mic open + 40 chunks;
@@ -217,6 +244,12 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
     playback stop called, `interrupted`, `transcribing`, complete new utterance
     captured (「英語で短く自己紹介してください。」) → English reply spoken →
     `listening`.
+  - Real-model typed text+voice smoke (guarded fake playback timer, mic
+    factory raises if opened): `warmup_tts` worker alive 0.02 s;
+    「自己紹介を1文でお願いします。」 → 「私はPersonal AIで、あなたの質問や相談に対して
+    日本語でサポートいたします。」 with `ReplyFinished` 1.77 s, `speaking`
+    27.47 s (cold Kokoro load), 7.22 s audio → `idle`; second turn Stop while
+    speaking → `interrupted` 0.02 s → `idle`; no leftover WAVs.
 - Not verified yet (human hardware): a human speaking into the real microphone
   in the GUI, real audible playback on speakers vs headphones, and whether the
   assistant’s own voice triggers barge-in on speakers.
@@ -259,6 +292,15 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - **`ReplyFinished` before TTS:** Chat finalizes the bubble while Voice mode
   moves to GENERATING_SPEECH. Don't reorder these events or the chat bubble
   stays busy during speech.
+- **Text + voice busy lifecycle:** with `speak=True`, `ReplyFinished` fires
+  before TTS/playback, so `ChatPage` keeps the composer busy (Stop visible,
+  toggle disabled) until `on_engine_state` sees `idle`, `interrupted`, `error`
+  or `listening`. Keep the engine's state order (GENERATING_SPEECH → SPEAKING
+  → IDLE/LISTENING) when adding Stage 4 streaming, or the composer would unlock
+  while audio is still playing.
+- **Warmup split:** voice-session warmup loads VAD → Whisper → speech worker;
+  `warmup_tts()` (composer toggle switched on) starts only the speech worker.
+  Never load ASR models or open the mic from the typed-text path.
 - **Voice history snapshot:** must be taken *before* emitting `UserUtterance`;
   otherwise the UI adds the message to the bridge history first and the
   provider receives the user message twice.
@@ -326,4 +368,6 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   Personal AI…” — keep that line when reworking prompts in later stages
   (response styles, memory injection), otherwise the model may call itself
   “ChatGPT”.
+- The “Text only / Text + voice” reply-mode toggle is session-only (resets to
+  Text only on restart); wire it to the persistent settings store in Stage 7.
 - Stage 5 wake-word engine remains provisional (D-006).
