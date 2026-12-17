@@ -1,10 +1,34 @@
 # Development Status
 
 **Last updated:** 2026-12-17
-**Current stage:** Stage 0 + 1 + 2 + 3 **implemented** → next: **Stage 4 (Streaming pipeline)**
-**Pending user input:** none blocking Stage 4. Human hardware check still
+**Current stage:** Stage 0 + 1 + 2 + 3 **implemented**; **Stage 3.5 — Offline
+English ↔ Japanese translation IN PROGRESS** (design + engine/voice probes done,
+implementation starting) → after that: **Stage 4 (Streaming pipeline)**
+**Pending user input:** none blocking. Human hardware check still
 recommended: speak to Voice mode with the real microphone, on headphones vs
 laptop speakers (see `TESTING.md`).
+
+### Stage 3.5 design summary (in progress)
+- **Engine:** Argos Translate 1.11.0, English ↔ Japanese only (no Nepali). Both
+  official v1.1 model packages probed offline on CPU: en→ja first 3.00 s then
+  0.08–0.11 s, ja→en first 1.11 s then 0.06–0.16 s; models are ~117–120 MB
+  downloads (~130 MB installed each).
+- **Storage:** `<data_dir>/translation/` (Argos env paths redirected before
+  import); filesystem metadata status without importing Argos; streamed install
+  with progress/cancel; remove clears Argos caches. Translation path never
+  touches the network or Groq; stanza sentencizer forced to offline mode.
+- **Code separation:** PySide6-free `app/translation/{language_detector.py,
+  translator.py, translation_manager.py}`; UI page + `EngineBridge` forwarding
+  only. Single shared `TTSManager`/`AudioManager` created in `bootstrap` and
+  shared by `Assistant` and `TranslationManager`.
+- **Text-first speech rule:** results are text-only; speech is generated only
+  when the speaker icon is clicked (replay allowed), loading indicator while
+  generating, no overlapping playback, Japanese voice `jf_alpha` (`lang='j'`)
+  and English voice `af_heart` (`lang='a'` verified in the existing worker).
+- **Model management:** status/install/remove UI; missing-model banner next to
+  Translate; errors handled gracefully.
+- **Still to do:** all code, UI, tests, dependency/docs lock updates, real
+  offline verification. Current test baseline remains 110 passing.
 
 ## Summary
 

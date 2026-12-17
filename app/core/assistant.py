@@ -66,6 +66,7 @@ _CMD_REGENERATE = "regenerate"
 _CMD_STOP_RESPONSE = "stop_response"
 _CMD_SET_MUTED = "set_muted"
 _CMD_WARMUP_TTS = "warmup_tts"
+_CMD_PREEMPT_SPEECH = "preempt_speech"
 _CMD_SHUTDOWN = "shutdown"
 
 _SILENCE = np.zeros(CHUNK_SIZE, dtype=np.float32)
@@ -135,6 +136,9 @@ class Assistant:
         self._tts_lifecycle_lock = threading.Lock()
         self._warmup_started = False
         self._warmup_thread: threading.Thread | None = None
+        self._translation: Any = None
+        self._preempt_lock = threading.Lock()
+        self._preempt_waiters: list[threading.Event] = []
 
         # Worker-thread state.
         self._state: AssistantState = AssistantState.IDLE
@@ -161,6 +165,70 @@ class Assistant:
     def set_history_provider(self, provider: Callable[[], Sequence[dict]] | None) -> None:
         with self._history_lock:
             self._history_provider = provider
+
+    @property
+    def translation(self) -> Any:
+        """Optional offline translation manager attached by bootstrap."""
+        return self._translation
+
+    def attach_translation(self, translation: Any) -> None:
+        """Attach the offline translation manager (shares audio/TTS resources)."""
+        self._translation = translation
+
+    def stop_speech_if_active(self, timeout: float = 1.5) -> bool:
+        """Stop any assistant reply/speech before another feature speaks.
+
+        Synchronous and thread-safe: waits until the current reply flow has
+        released the speaker (or ``timeout`` elapses). Used by the offline
+        translation page so speech from chat/voice and translation never
+        overlap. Returns ``True`` when the engine acknowledged in time.
+        """
+        worker = self._worker
+        if (
+            self._shutdown
+            or worker is None
+            or not worker.is_alive()
+            or worker is threading.current_thread()
+        ):
+            try:
+                if self._audio.is_playing():
+                    self._audio.stop_playback()
+            except Exception:
+                pass
+            return False
+        done = threading.Event()
+        with self._preempt_lock:
+            self._preempt_waiters.append(done)
+        if self._shutdown:
+            self._remove_preempt_waiter(done)
+            return False
+        self._submit((_CMD_PREEMPT_SPEECH,))
+        acknowledged = done.wait(max(0.0, float(timeout)))
+        if not acknowledged:
+            self._remove_preempt_waiter(done)
+        return acknowledged
+
+    def _remove_preempt_waiter(self, waiter: threading.Event) -> None:
+        with self._preempt_lock:
+            if waiter in self._preempt_waiters:
+                self._preempt_waiters.remove(waiter)
+
+    def _release_preempt_waiters(self) -> None:
+        with self._preempt_lock:
+            waiters = list(self._preempt_waiters)
+            self._preempt_waiters.clear()
+        for waiter in waiters:
+            waiter.set()
+
+    def _stop_translation_speech(self) -> None:
+        """Ask translation speech to stop (non-blocking) before we synthesize."""
+        translation = self._translation
+        if translation is None:
+            return
+        try:
+            translation.stop_speech()
+        except Exception:
+            logger.debug("Failed to stop translation speech", exc_info=True)
 
     def start_session(self) -> None:
         self._ensure_worker()
@@ -204,9 +272,22 @@ class Assistant:
         self._submit((_CMD_SET_MUTED, bool(muted)))
 
     def shutdown(self, timeout: float = 6.0) -> None:
-        """Stop the worker, cancel work, close audio and terminate the TTS worker."""
+        """Stop the worker, cancel work, close audio and terminate the TTS worker.
+
+        The Assistant is the application owner of the shared audio and speech
+        resources: attached translation is stopped first (it never closes the
+        shared resources itself), then the speech worker and audio are closed
+        exactly once here.
+        """
+        translation = self._translation
+        if translation is not None:
+            try:
+                translation.shutdown()
+            except Exception:
+                logger.debug("Translation shutdown failed", exc_info=True)
         self._shutdown = True
         self._shutdown_event.set()
+        self._release_preempt_waiters()
         worker = self._worker
         if worker is not None and worker.is_alive():
             self._submit((_CMD_SHUTDOWN,))
@@ -330,6 +411,8 @@ class Assistant:
                 pass
         elif kind == _CMD_SET_MUTED:
             self._muted = bool(command[1])
+        elif kind == _CMD_PREEMPT_SPEECH:
+            self._handle_preempt_speech()
 
     def _session_alive(self, token: threading.Event | None) -> bool:
         if self._shutdown or self._pending_restart:
@@ -422,6 +505,22 @@ class Assistant:
     def _end_reply(self) -> None:
         self._active_cancel = None
         self._stop_requested = False
+        # The flow has fully unwound (audio released in its finally block):
+        # wake any feature waiting to speak.
+        self._release_preempt_waiters()
+
+    def _handle_preempt_speech(self) -> None:
+        """Cancel the active reply flow so another feature can use the speaker."""
+        cancel = self._active_cancel
+        if cancel is not None:
+            cancel.set()
+        try:
+            if self._audio.is_playing():
+                self._audio.stop_playback()
+        except Exception:
+            pass
+        if cancel is None:
+            self._release_preempt_waiters()
 
     # ------------------------------------------------------------------ warmup
     def _start_warmup(self) -> None:
@@ -720,6 +819,7 @@ class Assistant:
                 outcome = status
             else:
                 self._set_state(AssistantState.GENERATING_SPEECH)
+                self._stop_translation_speech()
                 tts_status, tts_value = self._synthesize_with_cancel(reply, cancel_ev, token)
                 if tts_status == "ok":
                     outcome, follow_up = self._play_with_barge_in(tts_value, cancel_ev, token)
@@ -813,6 +913,7 @@ class Assistant:
     def _speak_text_reply(self, text: str, cancel_ev: threading.Event, token: threading.Event | None) -> str:
         """Synthesize and play a typed reply; the microphone is never opened."""
         self._set_state(AssistantState.GENERATING_SPEECH)
+        self._stop_translation_speech()
         tts_status, tts_value = self._synthesize_with_cancel(text, cancel_ev, token)
         if tts_status == "error":
             self._active_cancel = None

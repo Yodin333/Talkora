@@ -1,6 +1,7 @@
 # Tasks
 
 Legend: `[x]` done & verified · `[ ]` not started · `[~]` in progress.
+Current focus: **Stage 3.5 — Offline English ↔ Japanese translation** (before Stage 4).
 Update after every meaningful work session.
 
 ## Stage 0 — Inspection and planning ✅
@@ -64,7 +65,26 @@ Update after every meaningful work session.
 - [x] Live real-model smoke (real Groq + real Kokoro worker, guarded fake playback, no mic): text+voice reply, natural end, Stop during speech (0.02 s interrupt), no leftover WAVs — recorded in `docs/TESTING.md` / `docs/DEVELOPMENT_STATUS.md`
 - [x] Docs updated (`DECISIONS.md` D-024, `TESTING.md`, `DEVELOPMENT_STATUS.md`, `HANDOFF.md`, `CHANGELOG.md`, `ARCHITECTURE.md`, `README.md`, `AGENTS.md`)
 
-## Stage 4 — Streaming pipeline (next)
+## Stage 3.5 — Offline English ↔ Japanese translation (in progress, before Stage 4)
+
+Design/groundwork done:
+- [x] Inspect existing engine/UI/Kokoro architecture and Argos Translate internals (settings env/import behavior, index/install/uninstall, stored sentencizer, package URLs)
+- [x] Real Argos probe: both official models (`en_ja` v1.1, `ja_en` v1.1) work offline on CPU; cold ~3.0 s / ~1.1 s, warm ~0.07–0.16 s; realistic quality; per-model ~117–120 MB zip, ~130 MB installed
+- [x] English Kokoro pipeline probe via existing worker: `lang="a"`, `voice="af_heart"` (cold 23.55 s incl. pipeline load, warm 2.91 s)
+- [x] Dependency compatibility: `argostranslate==1.11.0` installs into project venv without downgrades; adds `emoji`, `minisbd`, `sacremoses`, `sentencepiece`, `stanza`
+- [x] Update `PROJECT_PLAN.md`, `TASKS.md`, `DEVELOPMENT_STATUS.md`, `DECISIONS.md` with the design before coding
+
+Implementation (planned):
+- [ ] Add `argostranslate==1.11.0` to `requirements.txt`; regenerate `requirements.lock.txt`; document dependency trade-off
+- [ ] `app/translation/` (PySide6-free): `language_detector.py` (en/ja auto detection; explicit error for unsupported languages such as Nepali, no silent fallback), `translator.py` (lazy Argos wrapper, storage redirected under `<data_dir>/translation`, en↔ja only, offline-safe stanza sentencizer, filesystem model status, streaming install with progress/cancel, remove), `translation_manager.py` (bounded command queues + controlled workers, text-first results, explicit speech on click, replay cache, model operations, independent of Groq)
+- [ ] Share the single `TTSManager` + `AudioManager` between `Assistant` and `TranslationManager` via `bootstrap`; coordinate speech preemption so chat/voice/translation playback never overlaps; translation shutdown never kills the shared speech worker while chat/voice still needs it
+- [ ] Add `Translation` page + sidebar entry + `EngineBridge` translation forwarding/signals (UI stays PySide6-only; no engine/audio logic): source/target selectors, Auto-detect + manual source, swap, clear, translate, result area, copy, speaker/replay with loading indicator, copy feedback, missing-model hints, model status/install/remove UI with progress + cancel/remove confirmation
+- [ ] New icons (`languages`, `arrow-left-right`, `download`) and QSS for translation panels/progress/notice states, consistent in dark/light themes
+- [ ] Unit tests: language detection; Argos wrapper with fake backend/download (status/install/remove/progress/cancel/errors, no Argos import for status); manager with fakes (text-first/no autoplay, en→ja & ja→en, auto/manual, missing models, speech generate/replay/stop/error, non-overlap, shutdown ownership, callbacks); UI tests (selectors, swap, translate/clear/copy, speaker loading/replay/error, model manage); integration tests with real manager/bridge/UI + fakes
+- [ ] Real offline verification script: install models with app installer into app data dir, block network sockets, translate both directions; confirm text event arrives before any speech, no autoplay, click-only real speech via shared worker (Japanese `jf_alpha`, English `af_heart`), replay, Groq conversation untouched, errors/missing model messages, no leftover WAVs
+- [ ] Full pytest + `compileall`, docs update (`DEVELOPMENT_STATUS.md`, `HANDOFF.md`, `TESTING.md`, `DECISIONS.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, `README.md`, `AGENTS.md`), clean up stray probe dirs, commit on `main`
+
+## Stage 4 — Streaming pipeline (next after translation)
 
 - [ ] Groq streaming response with cancellation
 - [ ] Sentence buffer with Japanese/English/Nepali boundary rules (no mid-sentence cuts)

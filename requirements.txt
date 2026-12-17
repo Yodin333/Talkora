@@ -3,6 +3,7 @@
 # Full transitive lock (reproducible install): requirements.lock.txt
 # Dev/test extras: requirements-dev.txt
 
+argostranslate==1.11.0
 faster-whisper==1.2.1
 groq==1.7.0
 kokoro==0.9.4

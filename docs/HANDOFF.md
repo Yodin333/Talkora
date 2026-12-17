@@ -1,10 +1,35 @@
 # Handoff — Personal AI
 
 **Date:** 2026-12-17
-**Session covered:** Stage 3 — Existing voice integration (built on completed Stages 0–2)
+**Session covered:** Stage 3 — Existing voice integration; Stage 3.5 offline translation started (in progress)
 **Repository:** `C:\Users\user\Desktop\AI assistent` (Git, branch `main`)
 
-## TL;DR for the next agent
+## ⏸ IN PROGRESS — Stage 3.5 Offline translation (resume here)
+
+Work was paused mid-implementation on 2026-12-17. Resume with:
+"Continue Stage 3.5 offline translation from docs/HANDOFF.md."
+
+**Already done (in WIP commit / working tree):**
+- Dependencies: `argostranslate==1.11.0` + 5 transitive pins in `requirements.txt` and `requirements.lock.txt` (verified `pip freeze`; lock is ASCII/LF). Decision recorded as **D-025** in `docs/DECISIONS.md`. Stage 3.5 sections added to `PROJECT_PLAN.md`, `TASKS.md`, `DEVELOPMENT_STATUS.md`.
+- `app/translation/` (PySide6-free): `__init__.py`, `errors.py`, `language_detector.py`, `translator.py` (lazy Argos wrapper, storage under `<data_dir>/translation`, offline-safe stanza patch, filesystem-only status, streaming install with progress/cancel, remove), `translation_manager.py` (bounded command queue + worker thread + helper threads, text-first results, click-only speech with replay cache, model operations, events).
+- `app/core/config.py`: `AppPaths.translation_dir` (`<data_dir>/translation`).
+- `app/core/bootstrap.py`: creates one `AudioManager` + `TTSManager`, shares both with `TranslationManager` (`stop_other_speech=assistant.stop_speech_if_active`), attaches it via `assistant.attach_translation(...)`.
+- `app/core/assistant.py`: `translation` property + `attach_translation()`, `stop_speech_if_active(timeout=1.5)` with `_CMD_PREEMPT_SPEECH` + waiters released in `_end_reply()`, `_stop_translation_speech()` called before TTS synthesis in voice and typed spoken-reply paths, `shutdown()` stops attached translation first.
+- `app/interface/bridge.py`: translation signals (`translation_started/completed/failed/speech/models_changed/model_progress/model_operation`), forwarding commands, static helpers (`translation_languages/pairs/max_chars`); tolerates `assistant.translation` missing (existing UI fakes).
+- Verified so far: `compileall -q app tests main.py` OK; existing **110 tests pass**; quick detector check en/ja OK. Argos real probe earlier passed offline en↔ja + English Kokoro voice (`af_heart`, `lang="a"`). No translation pytest tests have been written yet.
+
+**Known fixes to make first:**
+- `translation_manager.py`: after `_preempt_other_speech()` in `_handle_speak` (replay path) and `_handle_speak_event`, re-check `_stop_pending`/`_shutdown` before calling `_start_playback` (Assistant may call `stop_speech()` while the callback waits); in the `speech_ready` path if stop arrived, keep the cached WAV but stay idle.
+- `translator.py`: `remove_model()` currently calls global `get_model_spec()`; use `self._specs_by_pair.get(...)` so custom specs (tests) work. `translate()` should reject non-pair/same-language inputs via `SUPPORTED_PAIRS`.
+
+**Remaining work (in order):**
+1. Finish the two small fixes above.
+2. UI: add icons `assets/icons/languages.svg`, `arrow-left-right.svg`, `download.svg`; QSS for translation panels/progress/notice in `app/interface/themes/styles.py`; create `app/interface/pages/translation_page.py` (source combo Auto-detect/English/日本語, target combo default 日本語, Swap, input card with char counter + Ctrl+Enter, Translate/Clear, result card with direction label, selectable result, Copy with "Copied" feedback, speaker button enabled only with a result and disabled while generating/speaking, loading row with indeterminate `QProgressBar` + status label for Translating/Generating speech/Playing audio/errors, Offline models card with 2 rows: status pill, install/cancel/remove with progress + stage text, ConfirmDialog for remove, unavailable notice when statuses empty). Page should take `EngineBridge` (like `ChatPage`) so `translate_text()` returns the request id and events are matched to the pending request id. Add sidebar entry `("translation", "Translation", "languages")` after voice (update footer/version; check sidebar still fits 960×640 min window) and wire in `main_window.py`: `PAGE_KEYS` add `"translation"`, `PAGE_META["translation"] = ("Translation", "Offline English ↔ Japanese translation and speech")`, page creation, bridge signal/slot wiring, `translation_page()` accessor, call `self._bridge.stop_translation_speech()` + `discard_translation_speech()`? (at least stop speech when leaving translation page; Clear calls discard). Keep `refresh_button_icons` working; avoid lambdas on `theme_changed`.
+3. Tests: `tests/unit/test_translation_language_detector.py`, `test_translation_translator.py` (fake opener/backend; status must not import Argos), `test_translation_manager.py` (fake backend/TTS/audio/stop callback; text-first/no autoplay, en→ja/ja→en, auto/manual/ambiguous/unsupported/same/empty/too-long, missing model, click speech + loading events, replay, stop, error, non-overlap/preemption, cache cleanup, shutdown ownership), UI tests in `test_ui_smoke.py` or new file (fake translation API; missing-translation fallback; selectors/swap/translate/clear/copy/speaker/loading/replay/model install/cancel/remove confirm; theme switch), integration test with real `TranslationManager` + `EngineBridge` + `MainWindow` + real `Assistant` preemption (fake backend/TTS/AudioManager/playback). Extend `test_core_and_services_are_pyside6_free` to include `"translation"`. Remember teardown `deleteLater` + `DeferredDelete` flush for windows.
+4. Real offline verification script: use app installer to download both models into the app data dir (`%LOCALAPPDATA%\PersonalAI\translation`), block network sockets, verify en→ja and ja→en, text appears before any speech and no autoplay, click-only speech through shared Kokoro worker (`jf_alpha` for ja, `af_heart` for en, lang `"j"`/`"a"`), replay, Assistant conversation unaffected (no Groq call), missing-model/error paths, no leftover WAVs. Check/clean stray `C:\Users\user\.local\share\argos-translate` and `.local\cache\argos-translate` if created.
+5. Docs: `docs/TESTING.md`, `docs/HANDOFF.md` (replace this block), `docs/DEVELOPMENT_STATUS.md`, `docs/TASKS.md` checkboxes, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (if changed), `CHANGELOG.md`, `README.md`, `AGENTS.md` (status/next step). Run full pytest + compileall, then commit the Stage 3.5 milestone on `main`.
+
+## TL;DR for the next agent (Stage 3 baseline)
 
 Stages 0–3 are implemented. The desktop app now has a **live (non-streaming)
 text and voice engine** behind the Stage 2 UI:

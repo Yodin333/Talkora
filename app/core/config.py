@@ -63,6 +63,11 @@ class AppPaths:
         """Directory for temporary/generated audio files."""
         return self.data_dir / "audio_cache"
 
+    @property
+    def translation_dir(self) -> Path:
+        """Directory holding offline translation engine data and models."""
+        return self.data_dir / "translation"
+
     def ensure(self) -> "AppPaths":
         """Create the runtime data directories if they do not exist yet."""
         for directory in (self.data_dir, self.logs_dir, self.audio_cache_dir):

@@ -362,3 +362,62 @@ reply is text only or both text and spoken voice.
 - **Trade-off:** spoken typed replies are non-streaming in Stage 3 (the whole
   reply is synthesized after it completes), like voice turns; Stage 4
   streaming/sentence queue will apply to both paths.
+
+## D-025 — Offline translation: Argos Translate, English ↔ Japanese only, dedicated page
+**Date:** 2026-12-17 · **Status:** Accepted (implementation in progress)
+
+User request: a separate offline translation feature that does not depend on
+Groq or the conversation system, with modern UI, model management and
+click-only local speech.
+
+- **Engine:** `argostranslate==1.11.0` (CPU CTranslate2 + SentencePiece +
+  embedded stanza sentencizer). Only `en→ja` and `ja→en` are exposed; Nepali
+  and every other language are rejected explicitly. Alternatives considered:
+  NLLB-200/M2M100 via transformers (much larger RAM/disk, slower on CPU),
+  Helsinki-NLP Marian ONNX (extra runtime, larger combined footprint), cloud
+  APIs (violates offline requirement). Argos is lightweight per direction
+  (~130 MB installed) and probed at 0.07–0.16 s warm / 1–3 s cold on this
+  laptop.
+- **Dependency trade-off:** installs `stanza`, `sentencepiece`, `sacremoses`,
+  `minisbd`, `emoji`; pip dry-run showed no downgrades of existing packages.
+  `requirements.txt` pins `argostranslate==1.11.0` as a direct dependency.
+- **Storage/laziness:** all Argos data lives under
+  `<data_dir>/translation/` (`argos-data`, `argos-config`, `argos-cache`);
+  env vars are set before the first Argos import and settings globals patched
+  if it was already imported. Model status reads `metadata.json` from disk
+  without importing Argos; Argos is imported lazily on the first translation.
+  The stanza sentencizer pipeline is forced to `DownloadMethod.NONE` so it can
+  never fetch resources at translation time.
+- **Model management:** the official v1.1 package URLs are pinned in
+  `ModelSpec` (`translate-en_ja-1_1.argosmodel`,
+  `translate-ja_en-1_1.argosmodel` on `argos-net.com`). Installation streams
+  to a `.part` file with progress and cancellation, validates the zip metadata,
+  extracts safely, and deletes the archive (no duplicate 120 MB copies). Remove
+  clears Argos caches, collects garbage so Windows releases model files, then
+  deletes the package directory. Status checks never touch the network.
+- **Auto detection:** pure-Python Unicode script detection. Kana → Japanese;
+  Latin-only → English; Devanagari (e.g. Nepali), Hangul, Cyrillic and other
+  unsupported scripts raise a clear error; Han-only text without kana is
+  reported as ambiguous (manual 日本語 selection is offered) rather than
+  silently treated as Japanese. Manual source selection overrides detection.
+  With two languages, target 日本語 requires `en→ja` and target English requires
+  `ja→en`.
+- **Speech and resource sharing:** `bootstrap` creates one `TTSManager` and one
+  `AudioManager` shared by `Assistant` and `TranslationManager` (no duplicate
+  speech worker process, no second audio owner). Results are text-first and
+  never auto-spoken; clicking the speaker icon explicitly calls
+  `speak_translation(text, lang)`. Japanese uses `jf_alpha` / `lang='j'`;
+  English uses `af_heart` / `lang='a'` (probed in the existing worker: cold
+  23.55 s, warm 2.91 s). A replay cache keeps the last generated WAV until the
+  result changes, speech is discarded, or shutdown (then deleted). Playback is
+  serialized; a new speak request stops the previous playback before starting.
+  Cross-feature preemption: translation speech calls `Assistant.
+  stop_speech_if_active()` before playing (waits for audio to stop); Assistant
+  calls `translation.stop_speech` before it synthesizes its own reply, so chat,
+  voice and translation never play over each other. `TranslationManager.
+  shutdown()` stops only translation threads/cache/playback — it does not shut
+  down the shared speech worker or close the shared audio manager; the app
+  owner (`EngineBridge.shutdown → Assistant.shutdown`) closes those once.
+- **Independence:** `app/translation` never imports Groq/AI conversation code;
+  translation works with sockets blocked once models exist. PySide6-free;
+  `EngineBridge` only forwards commands and converts events to queued signals.

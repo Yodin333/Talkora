@@ -19,6 +19,9 @@ desktop product, not a Python experiment:
 - Local **wake word** (Version 1 requirement), local VAD, local STT and local TTS.
 - Conversation history + reviewable/editable personal memory (SQLite).
 - Persistent settings, light/dark themes, activity/performance page.
+- **Offline English ↔ Japanese translation** (independent of Groq/network after a
+  one-time model install), with text-first results and click-to-play local
+  speech using the shared speech worker/audio device.
 
 The first release is a Windows desktop app. The core must remain PySide6-free so
 a future FastAPI + React (or other) web app can reuse it without rewriting the
@@ -56,6 +59,7 @@ AI/voice engine.
 | AI | Groq API (`openai/gpt-oss-20b`) | groq 1.7.0 |
 | TTS | Kokoro (`KPipeline`, Japanese `lang_code='j'`) | 0.9.4 |
 | Audio I/O | SoundDevice + NumPy + SoundFile | 0.5.6 / 2.4.6 / 0.14.0 |
+| Offline translation | Argos Translate (en↔ja models, CPU CTranslate2) | argostranslate 1.11.0 |
 | DL runtime | PyTorch CPU | 2.15.0+cpu |
 | Storage | SQLite (stdlib `sqlite3`) | — |
 | Config | `.env` + persistent app settings | python-dotenv 1.2.4 |
@@ -70,7 +74,8 @@ AI/voice engine.
 | **0** | Inspect existing code, plan | Source files understood; reusable components and risks documented — **DONE** |
 | **1** | Project init | Structure, docs, venv, deps, Git, verification — **DONE** |
 | **2** | Desktop UI | Polished dark/light shell with pages (chat, voice, history, memory, activity, settings) using mock/static data; responsive, no AI yet |
-| **3** | Voice integration | Mic, Silero, Whisper, Groq, Kokoro, interruption working inside the new architecture |
+| **3** | Voice integration | Mic, Silero, Whisper, Groq, Kokoro, interruption working inside the new architecture — **DONE** |
+| **3.5** | Offline translation | Dedicated English ↔ Japanese translation page using Argos Translate (no Groq calls), model install/remove/status UI, auto source detection + manual override, text-first result with click-only local speech via the shared speech worker/audio device — **IN PROGRESS (pre-Stage 4)** |
 | **4** | Streaming | Groq token stream → sentence buffer → Kokoro queue → ordered playback; cancellation; measured timings |
 | **5** | Wake word | Local wake-word engine, mic indicator, enable/disable, fallback push-to-talk; false-activation and CPU measurements |
 | **6** | Memory | SQLite conversations, history search/rename/delete, personal memory CRUD + toggle |
@@ -88,6 +93,7 @@ AI/voice engine.
 | Kokoro language coverage | Nepali might be unsupported | Check actual Kokoro voices/languages before exposing; graceful fallback (e.g., text-only or alternate voice) with clear UI notice |
 | 8 GB RAM with Whisper + Kokoro + PySide6 | Swap / slow | Load once, `base` int8 Whisper, Kokoro isolated in subprocess, bounded queues, free unused audio |
 | Groq network/API failures | Broken conversation | Provider interface, retries/clear error states, cancellation-safe |
+| Offline translation model size / RAM on 8 GB laptop | Disk/RAM pressure | en↔ja only (no Nepali/other pairs), ~117–120 MB zip each (~130 MB installed each), Argos models loaded lazily and only for directions actually used; no extra background process (translation runs in-process on demand). Installing/removing models is explicit in the UI and requires internet only once; translation itself is fully offline. |
 | Two agents editing simultaneously | Lost work | Git discipline + handoff docs + status checks (see AGENTS.md) |
 
 ## 7. Out of scope for v1

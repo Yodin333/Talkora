@@ -23,6 +23,17 @@ from app.core.events import (
     StateChanged,
     UserUtterance,
 )
+from app.translation.language_detector import LANGUAGES, SUPPORTED_PAIRS
+from app.translation.translation_manager import (
+    MAX_TEXT_CHARS,
+    ModelInstallProgress,
+    ModelOperationFinished,
+    ModelStatusChanged,
+    SpeechStateChanged,
+    TranslationCompleted,
+    TranslationFailed,
+    TranslationStarted,
+)
 
 
 class EngineBridge(QObject):
@@ -33,16 +44,33 @@ class EngineBridge(QObject):
     reply_finished = Signal(str, bool)  # text, cancelled
     error_occurred = Signal(str)
 
+    # Offline translation events (queued to the GUI thread automatically).
+    translation_started = Signal(str, str, str)  # request id, from code, to code
+    translation_completed = Signal(
+        str, str, str, str, str, float
+    )  # request id, source, translated, from, to, elapsed
+    translation_failed = Signal(str, str, str)  # request id, message, code
+    translation_speech = Signal(str, str)  # state, detail
+    translation_models_changed = Signal(object)  # tuple of ModelStatus
+    translation_model_progress = Signal(object)  # InstallProgress
+    translation_model_operation = Signal(
+        str, str, str, bool, str, bool, object
+    )  # action, from, to, ok, message, cancelled, statuses
+
     def __init__(self, assistant, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._assistant = assistant
         self._history_lock = threading.Lock()
         self._history: list[dict[str, str]] = []
+        self._translation = getattr(assistant, "translation", None)
 
         assistant.add_listener(self._on_event)
         setter = getattr(assistant, "set_history_provider", None)
         if callable(setter):
             setter(self.snapshot_history)
+        translation_adder = getattr(self._translation, "add_listener", None)
+        if callable(translation_adder):
+            translation_adder(self._on_translation_event)
 
     # ---------------------------------------------------- engine -> Qt signals
     def _on_event(self, event: AssistantEvent) -> None:
@@ -59,6 +87,95 @@ class EngineBridge(QObject):
             self.reply_finished.emit(event.text, bool(event.cancelled))
         elif isinstance(event, ErrorOccurred):
             self.error_occurred.emit(event.message)
+
+    # ------------------------------------------ translation events/commands
+    def _on_translation_event(self, event) -> None:
+        if isinstance(event, TranslationStarted):
+            self.translation_started.emit(
+                event.request_id, event.from_code, event.to_code
+            )
+        elif isinstance(event, TranslationCompleted):
+            self.translation_completed.emit(
+                event.request_id,
+                event.source_text,
+                event.translated_text,
+                event.from_code,
+                event.to_code,
+                float(event.elapsed_s),
+            )
+        elif isinstance(event, TranslationFailed):
+            self.translation_failed.emit(event.request_id, event.message, event.code)
+        elif isinstance(event, SpeechStateChanged):
+            self.translation_speech.emit(event.state, event.detail)
+        elif isinstance(event, ModelStatusChanged):
+            self.translation_models_changed.emit(tuple(event.statuses))
+        elif isinstance(event, ModelInstallProgress):
+            self.translation_model_progress.emit(event.progress)
+        elif isinstance(event, ModelOperationFinished):
+            self.translation_model_operation.emit(
+                event.action,
+                event.from_code,
+                event.to_code,
+                bool(event.ok),
+                event.message,
+                bool(event.cancelled),
+                tuple(event.statuses),
+            )
+
+    def _call_translation(self, name: str, *args, default=None):
+        translation = self._translation
+        if translation is None:
+            return default
+        method = getattr(translation, name, None)
+        if not callable(method):
+            return default
+        try:
+            return method(*args)
+        except Exception:
+            return default
+
+    def has_translation(self) -> bool:
+        return self._translation is not None
+
+    def translate_text(self, text: str, source: str = "auto", target: str = "ja") -> str | None:
+        return self._call_translation("translate", text, source, target)
+
+    def speak_translation(self, text: str, lang: str) -> None:
+        self._call_translation("speak_translation", text, lang)
+
+    def stop_translation_speech(self) -> None:
+        self._call_translation("stop_speech")
+
+    def discard_translation_speech(self) -> None:
+        self._call_translation("discard_speech")
+
+    def install_translation_model(self, from_code: str, to_code: str) -> None:
+        self._call_translation("install_model", from_code, to_code)
+
+    def cancel_translation_install(self, from_code: str, to_code: str) -> None:
+        self._call_translation("cancel_install", from_code, to_code)
+
+    def remove_translation_model(self, from_code: str, to_code: str) -> None:
+        self._call_translation("remove_model", from_code, to_code)
+
+    def refresh_translation_models(self) -> None:
+        self._call_translation("refresh_models")
+
+    def translation_model_statuses(self) -> tuple:
+        result = self._call_translation("model_statuses", default=())
+        return tuple(result or ())
+
+    @staticmethod
+    def translation_languages() -> tuple[tuple[str, str], ...]:
+        return tuple((code, language.label) for code, language in LANGUAGES.items())
+
+    @staticmethod
+    def translation_pairs() -> tuple[tuple[str, str], ...]:
+        return tuple(SUPPORTED_PAIRS)
+
+    @staticmethod
+    def translation_max_chars() -> int:
+        return MAX_TEXT_CHARS
 
     # ------------------------------------------------------------- history
     def set_history(self, history: Sequence[dict]) -> None:
@@ -102,6 +219,12 @@ class EngineBridge(QObject):
         self._assistant.set_muted(bool(muted))
 
     def shutdown(self) -> None:
+        translation_remover = getattr(self._translation, "remove_listener", None)
+        if callable(translation_remover):
+            try:
+                translation_remover(self._on_translation_event)
+            except Exception:
+                pass
         remover = getattr(self._assistant, "remove_listener", None)
         if callable(remover):
             try:
