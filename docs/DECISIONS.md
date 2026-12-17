@@ -296,3 +296,30 @@ engine) and gained signals `stop_requested`, `restart_requested`,
 “Local voice · Groq AI” / “v0.1.0 · Stage 3 voice engine”, composer mic tooltip
 “Microphone — opens Voice mode”. History, Memory and Activity pages remain
 sample/mock data until later stages.
+
+## D-022 — System prompt names the assistant “Personal AI”
+**Date:** 2026-12-17 · **Status:** Accepted
+
+The prototype system prompt (`Desktop\japanese-voice-ai\ai_test.py`) only said
+“You are a helpful multilingual voice assistant.” In the first live Groq test
+the model introduced itself as “ChatGPT” (「私はChatGPT、あなたのAIアシスタント
+です。」), which is wrong for this product. The first line of
+`DEFAULT_SYSTEM_PROMPT` is now `You are Personal AI, a helpful multilingual
+voice assistant.`; everything else (understand the user's language, reply in
+Japanese by default unless asked otherwise, short 1–3 sentence replies, avoid
+unnecessary introductions/repetition) is unchanged from the prototype.
+Trade-off: none technically — one line of prompt text. Live re-test confirmed
+the reply 「私はPersonal AIです、あなたの音声アシスタントとしてお手伝いします。」.
+Keep the identity line when prompts gain styles/memory injection in later
+stages.
+
+## D-023 — Live-test `.env` key handling
+**Date:** 2026-12-17 · **Status:** Accepted
+
+For the live Groq test the user explicitly approved copying only the
+`GROQ_API_KEY` value from `Desktop\japanese-voice-ai\.env` into the project
+`.env` (created from scratch, LF, no BOM). The value was written by script
+without being printed, the file is listed in `.gitignore` (verified with
+`git check-ignore -v .env`), and `git status` stays clean of it. Only
+`.env.example` is tracked. Tests never read this key (they use
+`monkeypatch.delenv` / explicit fake keys).

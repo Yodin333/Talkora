@@ -79,11 +79,16 @@ and completes a real Japanese Kokoro synthesis, and Faster-Whisper/Silero work.
 | Whisper base int8 load + Japanese WAV transcription | ✅ ~1.3–2.0 s load, ~1.9–2.0 s transcribe, `ja` 0.99 |
 | Kokoro Japanese synthesis (`jf_alpha`) | ✅ ~11 s load, 3.08 s audio in 2.78 s |
 | SoundDevice device enumeration | ✅ 32 devices |
-| Groq SDK import | ✅ (live call not tested — no key used) |
+| Groq SDK import | ✅ (live call not tested in Stage 1; live Groq text/voice verified later in Stage 3, 2026-12-17) |
 | Project unit tests | ✅ 7 passed |
 
 ## Disk / cleanup notes
 
 - `venv/` ≈ 2.25 GB; disk had ~6.1 GB free before install.
 - No original files, environments, caches or secrets were altered or copied
-  (`.env` with `GROQ_API_KEY` remains only in `japanese-voice-ai`; not copied).
+  during Stage 1 (`.env` with `GROQ_API_KEY` remained only in
+  `japanese-voice-ai` at that time).
+- **Later note (2026-12-17, Stage 3):** with the user's explicit approval, only
+  `GROQ_API_KEY` was copied into the git-ignored project `.env` for live
+  testing (see `DECISIONS.md` D-023 and `HANDOFF.md`). The prototype folders
+  remain untouched.

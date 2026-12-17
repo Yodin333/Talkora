@@ -15,7 +15,7 @@ Unit tests must run without a real API key, microphone, speaker or network.
 |---|---|---|
 | Config / paths / `.env` loading | Unit tests with `tmp_path` + `monkeypatch` (`tests/unit/test_config.py`) | No |
 | Prompt building, sentence splitting, cancellation tokens | `build_messages` unit tests (Stage 3); sentence splitting in Stage 4 | No |
-| AI provider | Unit tests with a fake Groq client + error mapping (`tests/unit/test_ai_provider.py`); real `complete()` needs a key — live smoke manual (pending) | No for unit tests; live call needs key + network |
+| AI provider | Unit tests with a fake Groq client + error mapping (`tests/unit/test_ai_provider.py`); real `complete()` live smoke passed 2026-12-17 (see Stage 3 live record below) | No for unit tests; live call needs key + network |
 | Storage (history, memory) | Unit tests against temp SQLite DB (Stage 6) | No |
 | VAD / STT | `SpeechDetector` + `SileroVadModel` logic unit tests (`tests/unit/test_voice_input.py`), fake-Whisper tests (`tests/unit/test_speech_to_text.py`); real models smoke-tested manually (recorded below) | No for unit tests; real smoke uses local caches |
 | TTS worker | Protocol unit tests with a fake worker subprocess (`tests/unit/test_tts_manager.py`); real worker smoke-tested manually | Local model cache |
@@ -157,7 +157,7 @@ UI smoke then ran in 39 s.
 
 ### Real-engine and real-device smoke (manual scripts, not committed)
 
-Models from the existing HF cache; project `venv`; no network call (no key yet).
+Models from the existing HF cache; project `venv`; no network call (run before the key was added).
 
 | Check | Result |
 |---|---|
@@ -177,6 +177,22 @@ round trip synthesize literal "?" strings (Whisper heard 「うーん」). Fix:
 results above were re-measured with UTF-8 input. Writing scripts to files or
 passing `-c` avoids the issue.
 
+### Live Groq + live voice pipeline (2026-12-17, after user approved copying the key)
+
+The user explicitly approved copying only `GROQ_API_KEY` from
+`Desktop\japanese-voice-ai\.env` into the project `.env` (git-ignored, verified
+with `git check-ignore`; the value was never printed). All checks below use the
+real engine and real models via `app.core.bootstrap.create_assistant()`; the
+voice checks inject real Kokoro-synthesized speech as microphone audio through a
+fake mic/playback device (no human voice, no real speaker echo).
+
+| Check | Result |
+|---|---|
+| Live Groq text chat through `MainWindow` → `EngineBridge` → `Assistant` (offscreen, real `.env`) | Turn 1 「こんにちは。1文で自己紹介してください。」 → reply in **8.11 s** (cold); turn 2 「ありがとう。今のを英語で1文にすると？」 → **0.61 s**, answered in English using history (`history len` 4, state `idle`, worker stops on close). The first reply introduced itself as “ChatGPT”, so `DEFAULT_SYSTEM_PROMPT` was changed to start “You are Personal AI, …” (D-022); re-run 「こんにちは。1文で自己紹介してください。」 → 「私はPersonal AIです、あなたの音声アシスタントとしてお手伝いします。」 in **1.74 s**. |
+| Live voice loop: real Silero + Whisper + Groq + Kokoro worker inside `Assistant` (fake mic fed a real Kokoro question, fake playback) | Question synthesized: 4.75 s audio in 47.0 s (cold, separate worker). Events: `listening` → `speech_detected` (3.29 s) → `transcribing` → USER 「こんにちは、ニッポン語で短く自己紹介してください。」 (`ja`, 7.25 s) → `thinking` → reply 「こんにちは！私はPersonal AIです。お手伝いできることがあれば教えてくださいね。」 (8.55 s) → `generating_speech` → `speaking` (25.92 s; first Kokoro load inside the session ≈ 17.4 s) → played 6.88 s WAV → back to `listening`; shutdown clean, worker not alive, WAVs deleted. |
+| Live voice loop + **barge-in** (same fake-mic method; second real Kokoro question pushed while the first reply was playing) | `listening` → USER 「こんにちは、日本語で短く自己紹介してください。」 → reply 「こんにちは、私はPersonal AIです。音声で質問に答えます。どうぞよろしく。」 → `speaking` at 24.0 s. Barge-in audio pushed at 24.4 s → `interrupted` (playback stop called) → `transcribing` → USER 「英語で短く自己紹介してください。」 (`ja`, 26.5 s) → `thinking` → English reply “Hi, I’m Personal AI—your friendly multilingual assistant…” (26.9 s) → `generating_speech` → `speaking` 36.5 s (≈ 9.6 s warm Kokoro for the whole reply) → `listening`; shutdown clean, no leftover WAVs. First reply TTS ≈ 16 s (Kokoro pipeline load), warm ≈ 9.6 s for a longer two-sentence reply; Whisper ≈ 2.0–3.7 s per 3–5 s clip; Groq full reply ≈ 0.4–1.5 s. |
+| Real GUI human check (human voice via real microphone, real audible playback on speakers vs headphones) | ⏳ still pending — needs the user in front of the laptop |
+
 ### Manual hardware / live-network test record
 
 | Test | Status | Notes |
@@ -184,10 +200,11 @@ passing `-c` avoids the issue.
 | Real mic capture + close | ✅ automated smoke (see table) | RMS/peak only; not human speech |
 | Real speaker playback | ✅ automated smoke | 1.8 s WAV played end-to-end |
 | Silero + Whisper + Kokoro real models | ✅ automated smoke | TTS→STT round trip recognized |
-| Live Groq reply (text chat) | ⏳ pending | Project `.env` has no `GROQ_API_KEY` yet; not copied from prototype without user confirmation |
-| Live voice loop in GUI (speak → reply → spoken answer) | ⏳ pending | Same key requirement; then check barge-in by voice |
-| Barge-in on **speakers** vs **headphones** | ⏳ pending manual | See echo/noise notes below |
-| Japanese/Nepali/English live replies | ⏳ pending | After key is added |
+| Live Groq reply (text chat) | ✅ offscreen UI→bridge→engine, real key (2026-12-17) | Japanese + English follow-up with history; 8.11 s cold / 0.61 s warm; identity fixed to “Personal AI” and re-checked (1.74 s) |
+| Live voice loop (real models, synthetic mic audio) | ✅ engine-level, real Silero/Whisper/Groq/Kokoro (2026-12-17) | Kokoro question → transcript → Japanese reply → spoken WAV → back to listening; not yet done with a human speaking into the real microphone in the GUI |
+| Barge-in with real models (synthetic mic audio) | ✅ engine-level (2026-12-17) | Second utterance during playback → playback stopped, `interrupted`, full new utterance captured → English reply spoken → listening |
+| Barge-in on **speakers** vs **headphones** (human) | ⏳ pending manual | See echo/noise notes below |
+| Japanese/Nepali/English live replies | ✅ Japanese + English (text and voice); Nepali ⏳ not yet tested live | Voice reply language follows the request: Japanese default, English when the user speaks/asks in English |
 
 ### Echo / noise evaluation notes (design + baseline)
 
@@ -219,7 +236,7 @@ passing `-c` avoids the issue.
 ## Manual test checklist (to fill in each later stage)
 
 - [~] Stage 2: launch app, navigate all pages, switch theme, resize window, copy message, Japanese/Nepali text rendering — automated tests + real-platform screenshot review passed (2026-12-17); a short human click-through by the user is still recommended (e.g., window resize and focus/keyboard feel)
-- [~] Stage 3: real mic → transcript; text chat → voice reply; interrupt while speaking (speakers, then headphones) — component-level real smoke (real mic open/read, real playback, real Silero/Whisper/Kokoro TTS→STT) passed 2026-12-17; live Groq text + voice loop and human barge-in on speakers/headphones pending `GROQ_API_KEY` in project `.env`
+- [~] Stage 3: real mic → transcript; text chat → voice reply; interrupt while speaking (speakers, then headphones) — component-level real smoke (real mic open/read, real playback, real Silero/Whisper/Kokoro TTS→STT) and live Groq text + real-model voice loop/barge-in (synthetic mic audio) passed 2026-12-17; human voice test via the real microphone and speakers-vs-headphones barge-in comparison still pending
 - [ ] Stage 4: first-sentence audio starts before full reply; no overlapping audio; cancel at every stage; stale audio never plays
 - [ ] Stage 5: wake word activates from idle; disabled → mic inactive; false activation count; CPU usage
 - [ ] Stage 6: restart app → history restored; search/rename/delete; memories edit/delete; memory toggle off persists

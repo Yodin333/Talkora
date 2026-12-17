@@ -40,18 +40,18 @@ Update after every meaningful work session.
 - [x] Verify UI stays responsive, animations are lightweight, Japanese/Nepali text renders
 - [x] UI smoke test / screenshot review (18 Qt smoke tests + real Windows-platform dark/light review), docs updated
 
-## Stage 3 — Existing voice integration ✅ (live Groq + human barge-in check pending `.env` key)
+## Stage 3 — Existing voice integration ✅ (live Groq + real-model voice loop/barge-in verified; human speaker/headphone check recommended)
 
 - [x] Port microphone capture (16 kHz mono float32, 512-frame blocks, bounded queue) — `app/voice/microphone.py`; unit tests + real device smoke
 - [x] Port Silero VAD (threshold, pre-roll, silence timeout, min speech, reset-safe) — `app/voice/vad.py`; pure-Python `SpeechDetector` + `SileroVadModel`
 - [x] Port Faster-Whisper singleton (base, CPU, int8, language detection) — `app/voice/speech_to_text.py`; fake-model unit tests + real model smoke
-- [x] Provider interface + Groq provider (`openai/gpt-oss-20b`, env key, error mapping) — `app/ai/providers/`; fake-client unit tests (live call pending key)
+- [x] Provider interface + Groq provider (`openai/gpt-oss-20b`, env key, error mapping) — `app/ai/providers/`; fake-client unit tests + live Groq text chat (2026-12-17)
 - [x] Port Kokoro persistent worker onto project venv (`KPipeline(lang_code='j')`, `jf_alpha`) — `app/voice/tts_worker.py` + `text_to_speech.py`; fake-worker tests + real synthesis
 - [x] `AudioManager` single owner: playback, stop, queue flush, device changes/errors — `app/voice/audio_manager.py`; real mic/playback smoke
 - [x] `Assistant` orchestrator state machine + events wired to UI — `app/core/assistant.py`, `events.py`, `bootstrap.py`, `app/interface/bridge.py`; Chat/Voice pages wired to live engine
 - [x] Interruption/barge-in with complete new utterance capture — unit + UI integration tests with mocks (real speakers/headphones check below)
 - [~] Evaluation notes: echo/noise behaviour on speakers vs headphones; mic sensitivity settings — notes/baseline written in `docs/TESTING.md`; live speaker-vs-headphone comparison and user-facing mic sensitivity controls (Stage 7) still pending
-- [~] Integration tests with mocks + manual hardware test record — 3 UI→bridge→Assistant integration tests + real model/device smoke record done; live Groq + human barge-in record pending the user's `GROQ_API_KEY` (see `docs/TESTING.md`)
+- [~] Integration tests with mocks + manual hardware test record — 3 UI→bridge→Assistant integration tests + real model/device smoke + live Groq text/voice/barge-in with real models (synthetic mic audio) recorded in `docs/TESTING.md`; human microphone voice loop and speakers-vs-headphones barge-in comparison still pending
 
 ## Stage 4 — Streaming pipeline (next)
 

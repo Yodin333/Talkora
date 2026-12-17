@@ -16,15 +16,23 @@ text and voice engine** behind the Stage 2 UI:
 - History/Memory/Activity pages and the conversation store are still in-memory
   mock data (Stages 6/7).
 
-**Tests: 95 passed** (92 unit + 3 integration, all with fakes, no hardware/key).
+**Tests: 95 passed** (92 unit + 3 integration, all with fakes, no hardware/key
+needed).
 **Real-engine smoke passed** (Silero, Whisper, Kokoro worker, real mic open/read,
 real playback, real bootstrap + UI wiring with no key).
+**Live Groq + live voice pipeline passed (2026-12-17, after user approved copying
+the key into the git-ignored project `.env`):** text chat through the offscreen
+UI→bridge→engine (Japanese 8.11 s cold, English follow-up 0.61 s using history);
+real-model voice loop (Kokoro-synthesized question fed through a fake mic →
+Silero → Whisper → Groq → Kokoro reply → fake playback); and barge-in with real
+models (playback stopped, `interrupted`, full new utterance captured, English
+reply spoken). Details in `docs/TESTING.md`.
 
-**Still pending from Stage 3 (needs the user):** project `.env` with
-`GROQ_API_KEY` → live Groq text call, live voice loop in the GUI, and the human
-barge-in test on speakers vs headphones. Record results in `docs/TESTING.md`
-and update `TASKS.md` / `DEVELOPMENT_STATUS.md`. **Next stage after that:
-Stage 4 — Streaming pipeline.**
+**Still pending from Stage 3 (human hardware, non-blocking for Stage 4):** a
+person speaking into the real microphone in the GUI with real audible playback,
+and the barge-in echo comparison on laptop speakers vs headphones. Record
+results in `docs/TESTING.md` and update `TASKS.md` / `DEVELOPMENT_STATUS.md`.
+**Next stage: Stage 4 — Streaming pipeline.**
 
 ## What was built in Stage 3
 
@@ -82,9 +90,12 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
   `TTSManager(paths.audio_cache_dir)`, `GroqProvider()`.
 
 ### `app/ai/`
-- **`prompts.py`** — `DEFAULT_SYSTEM_PROMPT` (short Japanese-default replies),
-  `clean_history`, `build_messages(history, user_text, *, system_prompt=...,
-  max_history=20)` (prepends system, trims, appends `user_text` when given).
+- **`prompts.py`** — `DEFAULT_SYSTEM_PROMPT` (“You are Personal AI, a helpful
+  multilingual voice assistant.” + prototype rules: Japanese default, short
+  replies, no unnecessary intros — the identity line was added after the live
+  test showed the model calling itself “ChatGPT”, see D-022), `clean_history`,
+  `build_messages(history, user_text, *, system_prompt=..., max_history=20)`
+  (prepends system, trims, appends `user_text` when given).
 - **`providers/base.py`** — `ChatProvider` ABC (`is_configured()`,
   `complete(messages)`, non-abstract `missing_configuration_message()`), typed
   errors `ProviderError`, `ProviderNotConfiguredError`, `ProviderAuthError`,
@@ -186,8 +197,29 @@ All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
   real playback 1.8 s in 2.08 s; real bootstrap+UI offscreen with no key (Voice
   ERROR detail, mic not opened, text error bubble, clean close); `main.py`
   alive 6 s offscreen.
-- Not verified: live Groq call, live voice loop in GUI, human barge-in on
-  speakers/headphones (no `.env` key yet).
+- Live Groq + live voice pipeline (real `.env`, real models, 2026-12-17; full
+  timings/transcripts in `TESTING.md`):
+  - Text chat through offscreen `MainWindow` → `EngineBridge` → `Assistant`:
+    「こんにちは。1文で自己紹介してください。」 replied in 8.11 s (cold) and
+    「ありがとう。今のを英語で1文にすると？」 in 0.61 s using history. First
+    reply said “ChatGPT” → prompt changed to “You are Personal AI…” → re-run
+    replied 「私はPersonal AIです、あなたの音声アシスタントとしてお手伝いします。」
+    in 1.74 s.
+  - Real-model voice loop (fake mic fed a real Kokoro question, fake playback):
+    `listening` → `speech_detected` → `transcribing` → USER transcript (`ja`,
+    「こんにちは、ニッポン語で短く自己紹介してください。」) → `thinking` →
+    reply 「こんにちは！私はPersonal AIです。お手伝いできることがあれば教えて
+    くださいね。」 → `generating_speech` → `speaking` → `listening`. First
+    reply TTS ≈ 16–17 s (Kokoro pipeline load); warm ≈ 9.6 s for a longer
+    English reply; Whisper ≈ 2–3.7 s; Groq ≈ 0.4–1.5 s. No leftover WAVs/TTS
+    worker after shutdown.
+  - Real-model barge-in: second Kokoro question pushed during playback →
+    playback stop called, `interrupted`, `transcribing`, complete new utterance
+    captured (「英語で短く自己紹介してください。」) → English reply spoken →
+    `listening`.
+- Not verified yet (human hardware): a human speaking into the real microphone
+  in the GUI, real audible playback on speakers vs headphones, and whether the
+  assistant’s own voice triggers barge-in on speakers.
 
 ## Important paths & commands
 
@@ -207,10 +239,11 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 - Original prototypes (read-only, never modify):
   `C:\Users\user\Desktop\japanese-voice-ai`, `C:\Users\user\Desktop\kokoro-tts`.
-- The user's Groq key exists only in `japanese-voice-ai\.env`; the project has
-  only `.env.example`. **Do not copy or print it without explicit user
-  confirmation.** To enable live testing, the user can run
-  `Copy-Item .env.example .env` then paste their key into `GROQ_API_KEY=...`.
+- Project `.env` **exists locally** (git-ignored, verified with
+  `git check-ignore`): `GROQ_API_KEY` was copied from
+  `japanese-voice-ai\.env` on 2026-12-17 with the user's explicit approval
+  (value never printed). Only `.env.example` is tracked. **Never print, log or
+  commit `.env`; do not re-copy secrets from the prototype folders.**
 - Runtime data dir: `%LOCALAPPDATA%\PersonalAI` (`audio_cache/` holds transient
   `tts_*.wav` files, deleted after playback/cancel).
 - HF caches: `%USERPROFILE%\.cache\huggingface\hub` (`models--Systran--
@@ -250,6 +283,10 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   deleted. `Assistant` also unlinks a late result if it arrives after cancel.
 - VoicePage `set_state(key, detail)` detail is used for error messages and
   “Microphone muted” — the engine emits `StateChanged(state, detail)`.
+- **Model identity comes from the system prompt:** `openai/gpt-oss-20b` on
+  Groq introduced itself as “ChatGPT” with the prototype prompt. The prompt
+  now says “You are Personal AI, …”; the live test confirmed the fix. Don’t
+  drop that line from `app/ai/prompts.py`.
 - Stage 2 gotchas still apply (bound-method theme connections, wrapped label
   layout, offscreen fonts, QSS url quoting, space in the project path).
 
@@ -280,10 +317,13 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 ## Open questions / notes for the user
 
-- Add `GROQ_API_KEY` to the project `.env` (or explicitly confirm copying from
-  `japanese-voice-ai\.env`) so live Groq text + voice loop + barge-in can be
-  tested and recorded in `TESTING.md`.
-- Human check needed: Voice mode on headphones (default recommendation) vs
-  laptop speakers — does the assistant's own voice trigger barge-in? Note
+- `GROQ_API_KEY` is now in the project `.env` (user-approved copy) and live
+  Groq text/voice/barge-in checks with real models passed; no key action needed.
+- Human check still needed: Voice mode on headphones (default recommendation)
+  vs laptop speakers — does the assistant's own voice trigger barge-in? Note
   findings for Stage 4/8 tuning.
+- Stage 3 identity note: `DEFAULT_SYSTEM_PROMPT` now opens with “You are
+  Personal AI…” — keep that line when reworking prompts in later stages
+  (response styles, memory injection), otherwise the model may call itself
+  “ChatGPT”.
 - Stage 5 wake-word engine remains provisional (D-006).

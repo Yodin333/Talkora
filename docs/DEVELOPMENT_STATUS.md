@@ -2,8 +2,9 @@
 
 **Last updated:** 2026-12-17
 **Current stage:** Stage 0 + 1 + 2 + 3 **implemented** → next: **Stage 4 (Streaming pipeline)**
-**Pending user input:** `GROQ_API_KEY` in the project `.env` for the live Groq /
-full voice-loop manual test (see `TESTING.md`).
+**Pending user input:** none blocking Stage 4. Human hardware check still
+recommended: speak to Voice mode with the real microphone, on headphones vs
+laptop speakers (see `TESTING.md`).
 
 ## Summary
 
@@ -31,13 +32,13 @@ Stage 5, streaming voice pipeline Stage 4.
 
 | Area | State |
 |---|---|
-| Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 work (this state) |
+| Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 `96bfbd5` (+ follow-up commit: prompt identity fix “Personal AI” and live-test docs) |
 | `main.py` | Launches the desktop app via `app.interface.main_window.run()` |
 | `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env` |
 | `app/core/events.py` | `AssistantState` (10 states), `StateChanged`, `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`, `ErrorOccurred` |
 | `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice turns, barge-in, errors, mute, restart/stop, warmup, shutdown |
 | `app/core/bootstrap.py` | `create_assistant()` wires real `AudioManager`, `SileroVadModel`, `SpeechToText`, `TTSManager`, `GroqProvider` (loads `.env`, ensures data dirs) |
-| `app/ai/prompts.py` | Default Japanese-first short-reply system prompt, `build_messages`, `clean_history` |
+| `app/ai/prompts.py` | Default system prompt (“You are Personal AI…” — Japanese-first, short replies), `build_messages`, `clean_history` |
 | `app/ai/providers/` | `ChatProvider` ABC + typed `ProviderError`s (`base.py`); `GroqProvider` with env key, `complete()`, error mapping (`groq_provider.py`) |
 | `app/voice/errors.py` | `VoiceError`, `AudioError`, `MicrophoneError`, `PlaybackError`, `SpeechToTextError`, `TTSError`, `TTSCancelled` |
 | `app/voice/microphone.py` | `MicrophoneStream` (16 kHz mono float32, 512-frame blocks, bounded drop-oldest queue), device listing |
@@ -54,7 +55,7 @@ Stage 5, streaming voice pipeline Stage 4.
 | `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | Unchanged from Stage 2 (History/Memory/Activity still sample data) |
 | `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (25), `test_ui_smoke.py` (30) |
 | `tests/integration/` | `test_ui_engine_integration.py` (3) — real MainWindow + EngineBridge + Assistant worker with fakes |
-| `.env` | Still **not created** in the project; only `.env.example` exists. Live Groq needs the user's key |
+| `.env` | Exists locally (git-ignored, never committed): `GROQ_API_KEY` copied from the prototype after explicit user approval (2026-12-17); only `.env.example` is tracked |
 | Original prototypes | Untouched (read-only references) |
 
 ## Stage 3 — what works
@@ -107,14 +108,32 @@ Stage 5, streaming voice pipeline Stage 4.
     exact missing-key message, mic not opened, “Try again” visible; back to chat
     → IDLE; text send → error bubble, history clean; close → worker/TTS stopped.
   - `main.py` launched offscreen and stayed alive 6 s.
-- **Not yet verified (blocked on user key):** live Groq call, full live voice
-  loop in the GUI, human barge-in on speakers vs headphones (echo/noise notes
-  recorded in `TESTING.md`).
+- **Live Groq + live voice pipeline (real `.env`, real models, 2026-12-17):**
+  - Text chat through offscreen `MainWindow` → `EngineBridge` → `Assistant`:
+    Japanese turn 1 in 8.11 s (cold), English follow-up using history in 0.61 s.
+    First reply called itself “ChatGPT”, so the system prompt now starts “You
+    are Personal AI, …” (D-022); re-run replied 「私はPersonal AIです、あなたの
+    音声アシスタントとしてお手伝いします。」 in 1.74 s.
+  - Voice loop with real Silero + Whisper + Groq + Kokoro worker (fake mic fed
+    real Kokoro-synthesized speech, fake playback): `listening` →
+    `speech_detected` → `transcribing` → transcript (`ja`) → `thinking` →
+    reply → `generating_speech` → `speaking` → `listening`; clean shutdown, no
+    leftover WAVs. First reply TTS ≈ 16–17 s (Kokoro pipeline load), warm ≈ 9.6 s
+    for a two-sentence reply; Whisper ≈ 2–3.7 s per clip; Groq ≈ 0.4–1.5 s.
+  - Barge-in with real models: second Kokoro-synthesized question pushed during
+    playback → playback stopped, `interrupted`, complete new utterance
+    transcribed → English reply spoken → `listening`.
+- **Not yet verified (human hardware):** a person speaking into the real
+  microphone in the GUI with real audible playback, and barge-in on laptop
+  speakers vs headphones (echo/noise notes in `TESTING.md`).
 
 ## Known issues / limitations
 
-- **Live Groq untested:** no `GROQ_API_KEY` in project `.env` yet; Groq provider
-  is verified only with a fake client. Live voice loop/echo behaviour awaits it.
+- **Human hardware check pending:** live Groq text, real-model voice loop and
+  synthetic-audio barge-in passed, but a human speaking into the real microphone
+  in the GUI (and speakers-vs-headphones barge-in/echo behaviour) has not been
+  recorded yet. The `.env` key came from the prototype with explicit user
+  approval; never print/commit `.env`.
 - **Non-streaming voice (by design for Stage 3):** one full Groq reply, then
   one Kokoro synthesis of the whole reply. First spoken reply can take tens of
   seconds on cold start (Kokoro pipeline load 26–43 s; VAD+Whisper warmup too).
@@ -125,7 +144,9 @@ Stage 5, streaming voice pipeline Stage 4.
 - **Stop during provider call** drops the reply when it arrives; the Groq HTTP
   request itself is not aborted (no streaming yet).
 - **Voice history language:** Whisper auto-detects language; the system prompt
-  asks for short Japanese-default replies (unchanged from prototype).
+  asks for short Japanese-default replies and the model switches to English
+  when the user does (verified live for Japanese and English; Nepali not yet
+  tested live).
 - **Chat/history/memory still in-memory:** conversations reset on exit; History,
   Memory, Activity pages still show Stage 2 sample data. Settings controls other
   than theme/memory toggle/delete history remain placeholders (Stage 7).

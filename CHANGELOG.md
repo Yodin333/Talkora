@@ -45,8 +45,18 @@ versions follow [Semantic Versioning](https://semver.org/).
   passing**.
 - Verified real Silero VAD, Whisper, Kokoro worker (TTS→STT round trip), real
   microphone open/read, real playback, and real bootstrap + UI wiring with no
-  key (clear missing-key message). Live Groq call and human barge-in on
-  speakers/headphones are pending the user's `GROQ_API_KEY` in `.env`.
+  key (clear missing-key message).
+- Verified live after the user approved copying `GROQ_API_KEY` into the
+  git-ignored project `.env`: Groq text chat through the UI bridge (Japanese +
+  English follow-up using history), the real-model voice loop (Kokoro →
+  Silero → Whisper → Groq → Kokoro → playback, with synthetic mic audio) and
+  barge-in with real models (playback stopped, new utterance captured, reply
+  spoken).
+- Fixed the assistant’s self-introduction: the live model called itself
+  “ChatGPT” with the prototype prompt, so `DEFAULT_SYSTEM_PROMPT` now opens
+  with “You are Personal AI, …” (re-verified live).
+- Still pending: a human speaking into the real microphone in the GUI, and the
+  speakers-vs-headphones barge-in/echo comparison.
 
 ### Added — 2026-12-17 (Stage 2 — Desktop UI preview)
 

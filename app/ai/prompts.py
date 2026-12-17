@@ -7,8 +7,10 @@ from typing import Iterable, Sequence
 Message = dict[str, str]
 
 # Preserves the working system prompt from the original prototype
-# (Desktop\japanese-voice-ai\ai_test.py).
-DEFAULT_SYSTEM_PROMPT = """You are a helpful multilingual voice assistant.
+# (Desktop\japanese-voice-ai\ai_test.py); the product name is added so the
+# model introduces itself as Personal AI instead of the base model's default
+# identity.
+DEFAULT_SYSTEM_PROMPT = """You are Personal AI, a helpful multilingual voice assistant.
 
 Understand the language spoken by the user.
 

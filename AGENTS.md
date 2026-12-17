@@ -21,10 +21,12 @@ needed to continue belongs in this repository.
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
 - **Status:** Stages 0–3 implemented (Stage 3 = live non-streaming text chat +
-  Voice mode wired to a PySide6-free engine; 95 tests passing). Live Groq /
-  full voice-loop manual test is pending `GROQ_API_KEY` in the project `.env`.
-  **Stage 4 (streaming pipeline) is next.** History/Memory/Activity pages still
-  use in-memory sample data.
+  Voice mode wired to a PySide6-free engine; 95 tests passing). Live Groq text
+  chat, real-model voice loop and barge-in (synthetic mic audio) verified
+  2026-12-17 using the key in the git-ignored project `.env`. Human microphone /
+  speakers-vs-headphones check still recommended. **Stage 4 (streaming
+  pipeline) is next.** History/Memory/Activity pages still use in-memory sample
+  data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
   `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.
@@ -119,9 +121,12 @@ Groq `stream_chat` with cooperative cancellation, sentence buffer (Japanese /
 English / Nepali punctuation aware), bounded sentence queue → Kokoro worker,
 ordered non-overlapping playback starting before the full reply finishes,
 cancellation at every stage with monotonic generation ids, timing
-instrumentation and error handling. Before/alongside Stage 4: when the user adds
-`GROQ_API_KEY` to the project `.env`, run the live Groq + voice-loop + barge-in
-manual test and record it in `docs/TESTING.md`.
+instrumentation and error handling. Live Groq + real-model voice/barge-in
+checks already passed with the key in the project `.env`; a human hardware
+check (real microphone voice loop; barge-in on laptop speakers vs headphones)
+is still worth doing and recording in `docs/TESTING.md` when the user is at the
+laptop. Keep the “You are Personal AI…” identity line in the system prompt
+(D-022).
 
 Stage 3 details, file map and gotchas are in `docs/HANDOFF.md`; do not re-port
 the voice engine — it exists and is tested.
@@ -163,6 +168,8 @@ the voice engine — it exists and is tested.
   thread when a configured voice session starts.
 - No echo cancellation: barge-in listens through the mic while speaking, so
   open speakers can self-trigger; headphones are the documented default.
-- Live Groq/voice test needs `GROQ_API_KEY` in the **project** `.env`, which
-  still does not exist; never copy it from `japanese-voice-ai\.env` without the
-  user's explicit confirmation.
+- Project `.env` now exists locally (git-ignored) with `GROQ_API_KEY`, copied
+  from `japanese-voice-ai\.env` with the user's explicit approval (2026-12-17);
+  never print/log/commit it, and never re-copy secrets from the prototype
+  folders. Live voice/barge-in verification used real Silero/Whisper/Kokoro/Groq
+  with a fake mic fed by real Kokoro-synthesized speech (no human voice yet).
