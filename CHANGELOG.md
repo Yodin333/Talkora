@@ -6,6 +6,48 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-17 (Stage 3 — Existing voice integration)
+
+- Added the PySide6-free voice engine under `app/voice/`: bounded-queue
+  microphone capture (`microphone.py`), Silero VAD + reset-safe utterance
+  detector (`vad.py`), Faster-Whisper `base` CPU int8 singleton
+  (`speech_to_text.py`), persistent Kokoro worker subprocess ported onto the
+  project venv (`tts_worker.py`) with a manager supporting request ids,
+  cooperative cancellation, late-file cleanup and crash restart
+  (`text_to_speech.py`), and the single-owner `AudioManager`
+  (`audio_manager.py`) with immediate playback stop and input flush. Added
+  typed user-safe voice errors (`errors.py`).
+- Added the AI layer under `app/ai/`: `ChatProvider` interface with typed
+  provider errors, `GroqProvider` (`openai/gpt-oss-20b`, `GROQ_API_KEY` from
+  `.env`, error mapping) and prompt/message builder (`prompts.py`).
+  Stage 3 calls are non-streaming; streaming arrives in Stage 4.
+- Added the orchestrator `Assistant` (`app/core/assistant.py`) and plain-Python
+  events (`app/core/events.py`) plus the production factory
+  (`app/core/bootstrap.py`): text turns (no speech, no mic), voice turns
+  (transcribe → reply → speak → listen), voice barge-in with complete new
+  utterance capture, Stop during thinking/speech generation/playback, Mute,
+  Try again/restart, held ERROR state for missing API key or microphone
+  failure, lazy model warmup and clean shutdown.
+- Connected the desktop UI to the live engine through `EngineBridge`
+  (`app/interface/bridge.py`): Chat now sends real messages via Groq with
+  Stop/Retry/error bubbles, and voice utterances/replies appear in the same
+  timeline. Voice mode shows real engine states, with working Stop speaking,
+  Try again and Mute (Ctrl+M); the Stage 2 preview-state grid and simulated
+  demo reply were removed. Leaving Voice mode stops the session; closing the
+  window shuts down the engine, audio and speech worker.
+- Updated status texts: top bar “Chat & voice live”, sidebar “Local voice ·
+  Groq AI” and “v0.1.0 · Stage 3 voice engine”, clearer Voice state
+  descriptions and composer mic tooltip.
+- Added tests: `test_ai_provider.py` (9), `test_voice_input.py` (10),
+  `test_tts_manager.py` (6), `test_speech_to_text.py` (5),
+  `test_assistant.py` (25), rewritten `test_ui_smoke.py` (30) and new
+  `tests/integration/test_ui_engine_integration.py` (3). Total suite: **95
+  passing**.
+- Verified real Silero VAD, Whisper, Kokoro worker (TTS→STT round trip), real
+  microphone open/read, real playback, and real bootstrap + UI wiring with no
+  key (clear missing-key message). Live Groq call and human barge-in on
+  speakers/headphones are pending the user's `GROQ_API_KEY` in `.env`.
+
 ### Added — 2026-12-17 (Stage 2 — Desktop UI preview)
 
 - Added the PySide6 desktop application shell (`app/interface/main_window.py`):
@@ -52,6 +94,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Not yet started
 
-- Stage 3 voice integration (real microphone/VAD/STT/Groq/Kokoro), streaming
-  pipeline, wake word, SQLite memory/history, persistent settings, optimization
-  and web-readiness.
+- Stage 4 streaming pipeline (Groq streaming + sentence-level Kokoro playback +
+  full cancellation), Stage 5 wake word, Stage 6 SQLite memory/history,
+  Stage 7 persistent settings, Stage 8 optimization/stability, Stage 9
+  web-readiness. History, Memory and Activity pages still show in-memory
+  sample data.

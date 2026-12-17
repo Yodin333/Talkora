@@ -1,0 +1,77 @@
+"""Plain-Python events and state ids shared between the core engine and the UI.
+
+PySide6-free: the Qt layer (``app.interface.bridge``) translates these events
+into signals. State ids match the keys used by the interface (``VOICE_STATES``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Union
+
+
+class AssistantState(str, Enum):
+    IDLE = "idle"
+    LISTENING = "listening"
+    SPEECH_DETECTED = "speech_detected"
+    TRANSCRIBING = "transcribing"
+    THINKING = "thinking"
+    GENERATING_SPEECH = "generating_speech"
+    SPEAKING = "speaking"
+    INTERRUPTED = "interrupted"
+    ERROR = "error"
+    OFFLINE = "offline"
+
+
+@dataclass(frozen=True)
+class StateChanged:
+    state: AssistantState
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class UserUtterance:
+    """A user message recognised by speech-to-text (voice mode)."""
+
+    text: str
+    language: str = ""
+    source: str = "voice"
+
+
+@dataclass(frozen=True)
+class ReplyStarted:
+    """The assistant started generating a reply (placeholder may be shown)."""
+
+
+@dataclass(frozen=True)
+class ReplyDelta:
+    """Incremental reply text. Stage 3 sends one delta with the full reply."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class ReplyFinished:
+    """End of a reply. ``text`` is empty when cancelled or failed."""
+
+    text: str
+    cancelled: bool = False
+
+
+@dataclass(frozen=True)
+class ErrorOccurred:
+    """User-facing error message (already safe to display)."""
+
+    message: str
+    recoverable: bool = True
+
+
+AssistantEvent = Union[
+    StateChanged,
+    UserUtterance,
+    ReplyStarted,
+    ReplyDelta,
+    ReplyFinished,
+    ErrorOccurred,
+]

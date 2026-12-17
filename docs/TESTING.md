@@ -14,14 +14,15 @@ Unit tests must run without a real API key, microphone, speaker or network.
 | Layer | How it is tested | Needs real hardware/network? |
 |---|---|---|
 | Config / paths / `.env` loading | Unit tests with `tmp_path` + `monkeypatch` (`tests/unit/test_config.py`) | No |
-| Prompt building, sentence splitting, cancellation tokens | Pure unit tests (Stage 4) | No |
-| AI provider | Unit tests with mocked Groq stream/errors (Stage 3–4) | No; separate live smoke test manual |
+| Prompt building, sentence splitting, cancellation tokens | `build_messages` unit tests (Stage 3); sentence splitting in Stage 4 | No |
+| AI provider | Unit tests with a fake Groq client + error mapping (`tests/unit/test_ai_provider.py`); real `complete()` needs a key — live smoke manual (pending) | No for unit tests; live call needs key + network |
 | Storage (history, memory) | Unit tests against temp SQLite DB (Stage 6) | No |
-| VAD / STT | Unit tests with synthetic audio or saved WAV + mocked model; integration test on a real sample file (Stage 3) | Sample file only |
-| TTS worker | Protocol unit tests with mock worker; integration generates short Japanese sentence (Stage 3–4) | Local model cache |
-| Streaming + interruption | Deterministic tests with fake provider/worker timings; manual barge-in test on speakers & headphones (Stage 4) | Manual part yes |
+| VAD / STT | `SpeechDetector` + `SileroVadModel` logic unit tests (`tests/unit/test_voice_input.py`), fake-Whisper tests (`tests/unit/test_speech_to_text.py`); real models smoke-tested manually (recorded below) | No for unit tests; real smoke uses local caches |
+| TTS worker | Protocol unit tests with a fake worker subprocess (`tests/unit/test_tts_manager.py`); real worker smoke-tested manually | Local model cache |
+| Orchestrator (`Assistant`) | `tests/unit/test_assistant.py` — real `AudioManager` + fake mic/playback/VAD/STT/TTS/provider, small timings; 25 tests | No |
+| Streaming + interruption | Stage 3: deterministic barge-in/stop tests with fakes (`test_assistant.py`, integration); manual barge-in on speakers & headphones still to record; Stage 4 adds streaming timing tests | Manual part yes |
 | Wake word | False-activation clips + CPU measurement script (Stage 5) | Manual part yes |
-| UI | Headless Qt smoke tests (`QT_QPA_PLATFORM=offscreen`) + real `windows`-platform screenshot review (Stage 2+) | No |
+| UI | Headless Qt smoke tests with `FakeAssistant` + real `EngineBridge` (`tests/unit/test_ui_smoke.py`) + UI→bridge→Assistant integration with fakes (`tests/integration/test_ui_engine_integration.py`) + real `windows`-platform screenshot review (Stage 2) | No |
 
 ## Stage 1 verification record (2026-12-17)
 
@@ -128,10 +129,97 @@ Other checks: `compileall` clean; `main.py` launched headless and stayed alive
 for 4 s (event loop running) before being stopped. Fresh-process timing: window
 construction ≈ 0.3 s, theme switch ≈ 0.7 s.
 
+## Stage 3 verification record (2026-12-17)
+
+### Automated tests — 95 passed
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'; $env:QT_QPA_PLATFORM='offscreen'
+.\venv\Scripts\python.exe -m pytest -q
+```
+
+| File | Tests | What it covers |
+|---|---|---|
+| `tests/unit/test_config.py` | 7 | Stage 1 paths / `.env` loading (unchanged) |
+| `tests/unit/test_ai_provider.py` | 9 | `build_messages` (system prompt, history cleanup/trim, regenerate without new user text); `GroqProvider` not-configured, key read from env, `complete()` arguments + text, empty content error, SDK exception mapping (auth, permission, rate limit, timeout, connection, 404, 400, 5xx, unknown) |
+| `tests/unit/test_voice_input.py` | 10 | VAD constants (0.5 / 0.7 s / 0.4 s / 8 pre-roll / 512), `SpeechDetector` pre-roll capture, too-short rejection, reset between utterances, column vectors; bounded drop-oldest mic queue, friendly start error; `AudioManager` owns input/playback, open failure recoverable, `play_file` errors |
+| `tests/unit/test_tts_manager.py` | 6 | Fake worker subprocess: WAV + metadata, worker error → `TTSError`, cancel event discards late file, crash error + restart on next request, shutdown, empty text rejected |
+| `tests/unit/test_speech_to_text.py` | 5 | Fake `WhisperModel`: prototype parameters (`base`/`cpu`/`int8`, beam 1, best_of 1, `vad_filter=False`, `condition_on_previous_text=False`), singleton load-once, empty audio skips model, friendly load/transcribe errors |
+| `tests/unit/test_assistant.py` | 25 | Real `AudioManager` + fakes (mic queue, playback, amplitude VAD, scripted STT/TTS/provider), real `SpeechDetector`, small timings: text turn without TTS/mic, regenerate, empty text ignored; full voice turn (event order, history snapshot before `UserUtterance`, STT/TTS args, WAV deletion, return to listening); barge-in stops playback + captures complete new utterance from its first chunk → second reply; too-short speech; empty transcript; Stop during text thinking / voice thinking / TTS generation / speaking; second utterance; provider/STT/TTS/empty-reply errors auto-return; unconfigured provider & mic failure hold ERROR (no mic/warmup) until restart/stop; mute closes mic + unmute flushes & resumes; stop/restart session; shutdown idempotent |
+| `tests/unit/test_ui_smoke.py` | 30 | Real `MainWindow` + real `EngineBridge` + `FakeAssistant`: shell/nav, themes, shortcuts, live status labels; chat send → `send_text(text, history_before)` → `ReplyStarted` placeholder → `ReplyDelta` → `ReplyFinished` (bubble + retry + history sync), copy, retry/`regenerate`, multi-turn history, stop + empty placeholder removal, partial cancelled reply kept, error bubble display-only + retry, error without pending reply ignored, new conversation cancels pending reply, voice utterance/reply in chat timeline, voice page start/stop session wiring, no preview state buttons, engine states render (detail text, Stop enabled, Try again visibility, waveform animation), controls (Try again, Stop, Mute/Ctrl+M → engine commands), waveform visibility, History/Memory/Activity/Settings, no idle timers, UI source checks, core/ai/voice storage import no PySide6 |
+| `tests/integration/test_ui_engine_integration.py` | 3 | Real `MainWindow` → `EngineBridge` → **real `Assistant` worker thread** → fakes: text turn through UI (2 turns with history), voice turn through UI (Voice page session, transcript + reply in chat, TTS/playback args, WAV cleanup, leave page stops session), barge-in + Stop-speaking through UI |
+
+Notable fixed during test bring-up: the first UI→engine integration tests ran
+before `test_ui_smoke.py` and left hidden windows alive, making every later
+`theme.apply()` ~10× slower; `Stack.close()` now calls `deleteLater()` +
+flushes deferred deletes (same pattern as the UI smoke tests). Integration +
+UI smoke then ran in 39 s.
+
+### Real-engine and real-device smoke (manual scripts, not committed)
+
+Models from the existing HF cache; project `venv`; no network call (no key yet).
+
+| Check | Result |
+|---|---|
+| Silero VAD (`SileroVadModel`) | Loaded in 8.9 s in a fresh process (includes torch import; Stage 1 saw 0.2–0.5 s when torch was already warm). P(speech) on 8 silence chunks: 0.011–0.027; low noise (σ=0.02): 0.121 — all far below threshold 0.5. `reset()` safe. |
+| Kokoro worker via `TTSManager` | First `synthesize("こんにちは、今日はいい天気ですね。", voice="jf_alpha", speed=1.0, lang="j")` → 3.05 s of 24 kHz audio, **36.9 s** wall including one-time pipeline load (other runs: 26 s, 43 s — varies with machine load). Second request 「わたしはAIアシスタントです。」 → 2.65 s audio in 4.0 s. Worker shut down cleanly, no leftover `python.exe`. |
+| Faster-Whisper (`SpeechToText`) | Model loaded in 4.4–8.7 s. Kokoro WAVs decoded with `faster_whisper.decode_audio(..., sampling_rate=16000)`: 3.05 s clip → 「こんにちは、今日はいい天気ですね。」, `ja` p=0.99, 3.7 s. 2.65 s clip 「わたしはAIアシスタントです。」 → 「私はイエアシスタントです。」, `ja` p=0.99, 3.7 s (AI read as エーアイ; semantic match). Real TTS→STT round trip works. |
+| Real microphone (`AudioManager.open_input`) | Default device opened in 0.53 s; 40 chunks of 512 float32 samples read in 1.30 s; quiet room RMS 0.0012 / peak 0.0128; closed cleanly. Devices listed: inputs 0 Microsoft Sound Mapper, 1 Microphone (WO Mic Device), 2 Microphone Array (Realtek(R) Audio); outputs 4/5/10. |
+| Real playback (`AudioManager.play_file`) | 1.80 s WAV: `play_file` returned in 0.216 s, `is_playing()` True, finished naturally after 2.08 s. |
+| Real bootstrap + UI wiring (offscreen, no `.env`) | Voice page → ERROR state with exact missing-key message, microphone not opened, “Try again” visible; leaving page → IDLE; text send → error bubble shown, composer busy cleared, message content stays empty (history clean); window close → worker thread dead, TTS worker not alive. |
+| `main.py` launch | Started with `QT_QPA_PLATFORM=offscreen`, stayed alive 6 s, stopped cleanly enough to report (no import/startup errors). |
+
+**Gotcha found:** piping a PowerShell here-string with Japanese text into
+`python -` mangles it to `?` characters because Windows PowerShell's
+`$OutputEncoding` is ASCII by default. That made the first Kokoro→Whisper
+round trip synthesize literal "?" strings (Whisper heard 「うーん」). Fix:
+`$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` before piping; the
+results above were re-measured with UTF-8 input. Writing scripts to files or
+passing `-c` avoids the issue.
+
+### Manual hardware / live-network test record
+
+| Test | Status | Notes |
+|---|---|---|
+| Real mic capture + close | ✅ automated smoke (see table) | RMS/peak only; not human speech |
+| Real speaker playback | ✅ automated smoke | 1.8 s WAV played end-to-end |
+| Silero + Whisper + Kokoro real models | ✅ automated smoke | TTS→STT round trip recognized |
+| Live Groq reply (text chat) | ⏳ pending | Project `.env` has no `GROQ_API_KEY` yet; not copied from prototype without user confirmation |
+| Live voice loop in GUI (speak → reply → spoken answer) | ⏳ pending | Same key requirement; then check barge-in by voice |
+| Barge-in on **speakers** vs **headphones** | ⏳ pending manual | See echo/noise notes below |
+| Japanese/Nepali/English live replies | ⏳ pending | After key is added |
+
+### Echo / noise evaluation notes (design + baseline)
+
+- **No echo cancellation (AEC).** The microphone stays open during playback for
+  barge-in. On open laptop speakers the assistant's own voice can be picked up
+  (especially loud or close to the mic) and trigger a false barge-in /
+  self-interruption loop. Headphones avoid this; speakers are expected to need
+  a barge-in energy/probability margin or half-duplex mode (defer to Stage 7/8
+  tuning if it proves noisy in the real test).
+- **Barge-in capture quality:** the detector that listens during playback is
+  reset at playback start, keeps an 8-chunk (256 ms) pre-roll, and continues
+  with the same utterance buffer after `SPEECH_STARTED`; the interrupting
+  utterance is captured until 0.7 s of silence (min 0.4 s speech) and then
+  transcribed. Unit/integration tests confirm the captured audio begins at the
+  first interrupting chunk.
+- **Quiet-room baseline:** Realtek mic array in silence measured RMS 0.0012
+  (peak 0.0128); Silero gave 0.011–0.027 on digital silence and 0.121 on
+  synthetic low noise — comfortably below threshold 0.5. A user-facing mic
+  sensitivity control is still a Stage 7 setting; Stage 3 uses the prototype
+  constants (D-010).
+- **Latency expectations (first version, non-streaming):** first Voice-mode
+  reply pays one-time warmup (VAD ~9 s incl. torch import, Whisper ~4–9 s,
+  Kokoro worker 26–43 s) in a background thread after the session starts, so
+  the first spoken answer can take tens of seconds on a cold start; later
+  turns: Whisper ~3.7 s per 3 s clip + Groq + Kokoro ~4 s per 2.65 s audio +
+  playback. Streaming in Stage 4 targets lower time-to-first-audio; warmup
+  ordering/timing should be re-measured there.
+
 ## Manual test checklist (to fill in each later stage)
 
 - [~] Stage 2: launch app, navigate all pages, switch theme, resize window, copy message, Japanese/Nepali text rendering — automated tests + real-platform screenshot review passed (2026-12-17); a short human click-through by the user is still recommended (e.g., window resize and focus/keyboard feel)
-- [ ] Stage 3: real mic → transcript; text chat → voice reply; interrupt while speaking (speakers, then headphones)
+- [~] Stage 3: real mic → transcript; text chat → voice reply; interrupt while speaking (speakers, then headphones) — component-level real smoke (real mic open/read, real playback, real Silero/Whisper/Kokoro TTS→STT) passed 2026-12-17; live Groq text + voice loop and human barge-in on speakers/headphones pending `GROQ_API_KEY` in project `.env`
 - [ ] Stage 4: first-sentence audio starts before full reply; no overlapping audio; cancel at every stage; stale audio never plays
 - [ ] Stage 5: wake word activates from idle; disabled → mic inactive; false activation count; CPU usage
 - [ ] Stage 6: restart app → history restored; search/rename/delete; memories edit/delete; memory toggle off persists

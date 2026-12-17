@@ -1,191 +1,289 @@
 # Handoff — Personal AI
 
 **Date:** 2026-12-17
-**Session covered:** Stage 2 — Desktop UI preview (built on completed Stage 0 + Stage 1)
+**Session covered:** Stage 3 — Existing voice integration (built on completed Stages 0–2)
 **Repository:** `C:\Users\user\Desktop\AI assistent` (Git, branch `main`)
 
 ## TL;DR for the next agent
 
-**Stage 0, 1 and 2 are complete.** The desktop app now launches (`main.py` →
-`app.interface.main_window.run()`), with all pages, components, themes, icons,
-dialogs and shortcuts working against an **in-memory mock store** and a
-**simulated streaming demo reply**. Tests: 26 passing.
+Stages 0–3 are implemented. The desktop app now has a **live (non-streaming)
+text and voice engine** behind the Stage 2 UI:
 
-**Next task: Stage 3 — Existing voice integration** (see `docs/TASKS.md` and
-`docs/ARCHITECTURE.md`). Stage 3 is the first stage that touches real audio,
-Whisper, Groq and Kokoro. Start by reading `AGENTS.md`, this file,
-`DEVELOPMENT_STATUS.md`, `TASKS.md`, `DECISIONS.md`, then `ARCHITECTURE.md`.
-Do not start Stage 3 until the user has reviewed the Stage 2 UI preview.
+- Chat page → `EngineBridge` → `Assistant` → `GroqProvider` (`complete()`).
+- Voice page → real mic capture → Silero VAD → Faster-Whisper → Groq → Kokoro
+  worker subprocess → speaker playback, with voice barge-in, Stop, Mute,
+  Try again.
+- History/Memory/Activity pages and the conversation store are still in-memory
+  mock data (Stages 6/7).
 
-## What was built in Stage 2
+**Tests: 95 passed** (92 unit + 3 integration, all with fakes, no hardware/key).
+**Real-engine smoke passed** (Silero, Whisper, Kokoro worker, real mic open/read,
+real playback, real bootstrap + UI wiring with no key).
 
-All UI code lives under `app/interface/` (no AI/audio/DB imports there):
+**Still pending from Stage 3 (needs the user):** project `.env` with
+`GROQ_API_KEY` → live Groq text call, live voice loop in the GUI, and the human
+barge-in test on speakers vs headphones. Record results in `docs/TESTING.md`
+and update `TASKS.md` / `DEVELOPMENT_STATUS.md`. **Next stage after that:
+Stage 4 — Streaming pipeline.**
 
-- **`themes/`** — `tokens.py` (`Palette` frozen dataclass, `DARK`/`LIGHT`
-  palettes, layout constants), `styles.py` (`build_stylesheet(palette)` using
-  `string.Template`; variants picked via Qt dynamic properties: button
-  `variant`, label `chip`, frame `card`/`inset`, pill `tone`), `manager.py`
-  (`ThemeManager(QObject)` with `theme_changed = Signal(str)`, `apply(app)`,
-  `set_mode(mode, app)`, `toggle()`).
-- **`icons.py`** — line SVGs from `assets/icons/*.svg` use `stroke="currentColor"`;
-  `render_icon` substitutes the palette color, renders at 2x with
-  `QSvgRenderer`, caches pixmaps. `apply_button_icon(btn, name, role, theme)`
-  stores `_icon_name`/`_icon_role`/`_icon_px` properties so
-  `refresh_button_icons(root, theme)` can recolor everything on theme change.
-  Static gray `chevron-down.svg` and white `check-white.svg` are referenced
-  directly from QSS (`url("...")`, quoted because the path has a space).
-- **`mock_data.py`** — dataclasses `MockMessage`, `MockConversation`,
-  `MockMemory`; `MockStore(QObject)` (signals `conversations_changed`,
-  `memories_changed`, `memory_enabled_changed`) with CRUD + sample data: 5
-  conversations (Japanese self-introduction, English egg/rice dinner, Nepali
-  daily sentences, study plan, つ/す pronunciation), 4 memories,
-  `memory_enabled=True`. Stage 6 can replace it with a SQLite-backed store with
-  a similar API.
-- **`components/`** — `Sidebar` (244 px, `NavItem`s, footer demo card),
-  `TopBar` (title/subtitle, preview `StatusPill`, theme button), `NavItem`
-  (checkable QPushButton, variants `nav`/`subnav`, optional icon),
-  `BrandMark` (painted gradient rounded square + sparkle, also `brand_icon` for
-  the window icon), `StatusPill`, `ToggleSwitch` (painted, 46×26, short knob
-  animation), `Waveform` (+ `VOICE_STATES`/`STATE_ORDER` metadata for all 10
-  states), `EmptyState`, `MessageBubble` (avatar, timestamp, copy→check,
-  retry on latest assistant message), `ChatComposer` (Enter send /
-  Shift+Enter newline, mic & Voice mode buttons, Send/Stop swap, focus border),
-  `ConfirmDialog`, `TextInputDialog`.
-- **`pages/`** — `ChatPage`, `VoicePage`, `HistoryPage`, `MemoryPage`,
-  `ActivityPage`, `SettingsPage` (feature list and what is live vs placeholder
-  is documented in `DEVELOPMENT_STATUS.md` and in the page banners itself).
-- **`main_window.py`** — `MainWindow(theme, store=None)`; pages keyed
-  `chat`, `voice`, `history`, `memory`, `activity`, `settings`; wiring between
-  sidebar/top bar/pages; Ctrl+N, Ctrl+1…6 shortcuts (Ctrl+M lives on
-  `VoicePage`); 160 ms fade on page change (skipped when window hidden);
-  `configure_application(app)` (Fusion style, font family fallback list) and
-  `run()`.
-- **`style_utils.py`** — `repolish`, `clear_layout`, `set_chip`.
+## What was built in Stage 3
 
-## Verified in Stage 2
+All engine code is PySide6-free (`app/core`, `app/ai`, `app/voice`); only
+`app/interface/bridge.py` imports Qt.
 
-- `.\venv\Scripts\python.exe -m pytest -q` → **26 passed** (7 config + 19 UI
-  smoke in `tests/unit/test_ui_smoke.py`), ~16–19 s. Details in `TESTING.md`.
-- `compileall` clean; `main.py` launched headless and stayed alive.
-- Real Windows-platform screenshots reviewed for every page in dark + light,
-  both dialogs, empty/busy chat, Memory on/off. Japanese and Nepali render.
-  Issues found (clipped wrapped labels, narrow chat bubbles, truncated combos,
-  indented toggle rows, dialog danger styling, dangling theme lambdas) were
-  fixed and re-verified.
-- Not verified: user's own click-through/feel (resize, keyboard focus travel),
-  high-DPI scaling beyond 100%, and everything audio/AI (Stages 3+).
+### `app/core/`
+- **`events.py`** — `AssistantState` enum (`idle`, `listening`,
+  `speech_detected`, `transcribing`, `thinking`, `generating_speech`,
+  `speaking`, `interrupted`, `error`, `offline` — same values as `VOICE_STATES`)
+  and frozen dataclasses: `StateChanged(state, detail="")`,
+  `UserUtterance(text, language="", source="voice")`, `ReplyStarted()`,
+  `ReplyDelta(text)`, `ReplyFinished(text, cancelled=False)`,
+  `ErrorOccurred(message, recoverable=True)`.
+- **`assistant.py`** — `Assistant(...)`:
+  - ctor takes `audio, vad, stt, tts, provider`, optional `history_provider`,
+    `vad_config`, `voice="jf_alpha"`, `speed=1.0`, `tts_lang="j"`,
+    `system_prompt`, `max_history=20`, `error_display_s=2.0`,
+    `interrupted_display_s=0.5`, `poll_interval_s=0.05`, `command_queue_size=64`.
+  - commands: `add_listener/remove_listener`, `set_history_provider`,
+    `start_session/stop_session/restart_session`, `send_text(text, history)`,
+    `regenerate(history)`, `stop_response`, `set_muted(bool)`,
+    `shutdown(timeout=6.0)`, property `state`.
+  - Worker thread `assistant-worker` owns the state machine; commands go into a
+    bounded queue (drop-oldest on overflow). `_pump_commands()` drains it from
+    inside poll loops (`_wait`, `_call_provider`, `_synthesize_with_cancel`,
+    playback/barge-in loops).
+  - Provider `complete()` and `tts.synthesize()` run on short-lived daemon
+    helper threads polled every `poll_interval_s`, with per-reply
+    `_active_cancel` Event + `_stop_requested` flag + `_session_token` Event.
+    Cancelled TTS results are unlinked; late provider replies ignored. (The
+    Groq HTTP call itself is not aborted until Stage 4 streaming.)
+  - Text turn: THINKING → `ReplyStarted` → `ReplyDelta(full)` →
+    `ReplyFinished(text, False)` → IDLE. Never speaks, never touches the mic.
+  - Voice turn: snapshot history *before* `UserUtterance` → reply events →
+    GENERATING_SPEECH → `tts.synthesize` → SPEAKING → `play_file` with barge-in
+    → LISTENING. `ReplyFinished` fires before TTS starts.
+  - Barge-in: during playback mic chunks still feed the same VAD/detector;
+    `SPEECH_STARTED` stops playback, sets INTERRUPTED, `_capture_barge_in()`
+    keeps feeding the detector until `SPEECH_ENDED`/`SPEECH_TOO_SHORT`, and the
+    captured utterance re-enters `_process_voice_utterance` (loop).
+  - Errors: mid-turn provider/STT/TTS errors → `ErrorOccurred` +
+    `ReplyFinished("", True)` + ERROR(`detail=message`) for `error_display_s`
+    → LISTENING/IDLE. Unconfigured provider at session start or mic open
+    failure → ERROR held (no mic, no warmup) until restart/stop. `stop_session`
+    / leaving the page → IDLE. A cancelled reply in voice mode shows
+    INTERRUPTED for `interrupted_display_s` then LISTENING.
+  - Mute: closes input, state LISTENING detail “Microphone muted”; unmute
+    reopens, flushes, resets detector/VAD.
+  - Warmup daemon thread on first configured session: `vad.ensure_loaded()` →
+    `stt.ensure_loaded()` → `tts.start()` under `_tts_lifecycle_lock`.
+- **`bootstrap.py`** — `create_assistant(history_provider=None, *, env_file=None,
+  data_dir=None)`: `get_paths().ensure()`, `load_env(...)`, returns `Assistant`
+  with real `AudioManager()`, `SileroVadModel()`, `SpeechToText()`,
+  `TTSManager(paths.audio_cache_dir)`, `GroqProvider()`.
+
+### `app/ai/`
+- **`prompts.py`** — `DEFAULT_SYSTEM_PROMPT` (short Japanese-default replies),
+  `clean_history`, `build_messages(history, user_text, *, system_prompt=...,
+  max_history=20)` (prepends system, trims, appends `user_text` when given).
+- **`providers/base.py`** — `ChatProvider` ABC (`is_configured()`,
+  `complete(messages)`, non-abstract `missing_configuration_message()`), typed
+  errors `ProviderError`, `ProviderNotConfiguredError`, `ProviderAuthError`,
+  `ProviderRateLimitError`, `ProviderTimeoutError`, `ProviderConnectionError`,
+  `ProviderResponseError`.
+- **`providers/groq_provider.py`** — `GroqProvider(api_key=None, model=
+  "openai/gpt-oss-20b", *, timeout=30.0, max_retries=1, client_factory=None)`;
+  key read lazily from `GROQ_API_KEY`; `missing_configuration_message()` →
+  “Groq API key is missing. Add GROQ_API_KEY to the .env file in the project
+  folder and restart Personal AI.”; `complete()` calls
+  `client.chat.completions.create(model=..., messages=...)`, maps SDK/network
+  exceptions to typed errors (never logs the key).
+
+### `app/voice/` (all tested with fakes; real smoke done)
+- **`errors.py`** — `VoiceError`, `AudioError`, `MicrophoneError`,
+  `PlaybackError`, `SpeechToTextError`, `TTSError`, `TTSCancelled`.
+- **`microphone.py`** — `AudioDevice`, `list_input_devices`,
+  `list_output_devices`, `SAMPLE_RATE=16000`, `CHUNK_SIZE=512`,
+  `CHUNK_DURATION_S=0.032`; `MicrophoneStream(device=None, sample_rate=16000,
+  chunk_size=512, max_queue_chunks=64)` with `start/stop/is_active/read(timeout)/
+  flush`; sounddevice callback puts copies into a bounded drop-oldest queue;
+  start failure → `MicrophoneError`.
+- **`vad.py`** — `VadConfig(threshold=0.5, silence_timeout_s=0.7,
+  min_speech_s=0.4, pre_roll_chunks=8, sample_rate=16000, chunk_size=512)`
+  (`required_silence_chunks == 21`), `DetectionSignal`, `SpeechDetector`
+  (`feed(probability, chunk)`, `take_utterance()`, `reset()`),
+  `SileroVadModel` (`ensure_loaded`, `probability(chunk)`, `reset`,
+  `is_loaded`).
+- **`speech_to_text.py`** — `TranscriptionResult(text, language,
+  language_probability, audio_duration_s, elapsed_s)`, `SpeechToText(model_size=
+  "base", device="cpu", compute_type="int8")` with `ensure_loaded`,
+  `transcribe(audio)` (empty audio skips model; wraps errors in
+  `SpeechToTextError`), `is_loaded`.
+- **`tts_worker.py`** — persistent subprocess entry (`python -m
+  app.voice.tts_worker`); stdout reserved for JSON lines (`ready`, `done`,
+  `error`, `fatal`, `pong`), library output → stderr; `KPipeline(lang_code=...)`
+  cached per language, default `j`; request fields `{id, text, voice, speed,
+  lang, out}`; writes WAV via temp `.part` + `os.replace`; `split_pattern=
+  r"\n+"`, sample rate 24000.
+- **`text_to_speech.py`** — `TTSResult(request_id, path, sample_rate,
+  duration_s, elapsed_s)`, `TTSManager(cache_dir, *, command=None, cwd=None)`
+  with `start()` (non-blocking), `synthesize(text, *, voice="jf_alpha",
+  speed=1.0, lang="j", cancel_event=None, timeout=180.0)`, `cancel(id)`,
+  `shutdown(timeout=5.0)`, `is_alive/is_ready/fatal_error/stderr_tail`.
+  Cancelled requests are abandoned; late WAVs deleted; crash → next request
+  restarts the worker.
+- **`audio_manager.py`** — `AudioManager(input_device=None, output_device=None,
+  *, sample_rate=16000, chunk_size=512, max_queue_chunks=64,
+  microphone_factory=None, playback=None)`; `open_input/close_input/
+  input_active/read_chunk(timeout)/flush_input`; `play_file/play_audio/
+  stop_playback/is_playing`; `input_device/output_device/set_input_device/
+  set_output_device`; `close()`; `SoundDevicePlayback` (`sd.play(...,
+  blocking=False)`, `sd.get_stream().active`, `sd.stop()`).
+
+### `app/interface/`
+- **`bridge.py`** — `EngineBridge(QObject)` with queued signals
+  `state_changed(str, str)`, `user_utterance(str, str, str)`, `reply_started()`,
+  `reply_delta(str)`, `reply_finished(str, bool)`, `error_occurred(str)`;
+  registers `_on_event` as Assistant listener and `snapshot_history` as
+  history provider; `set_history(history)`, `snapshot_history()`, command
+  forwarders, `shutdown()` (removes listener, calls `assistant.shutdown()`).
+- **`pages/chat_page.py`** — `ChatPage(theme, store, bridge)`;
+  `history_changed = Signal(list)`; handlers `on_user_utterance`,
+  `on_reply_started`, `on_reply_delta`, `on_reply_finished`,
+  `on_error_occurred`; `stop_generation()` sends `stop_response`; `_on_retry`
+  pops the last assistant entry and calls `bridge.regenerate(history)`.
+  Demo timers/_DEMO_REPLIES removed. `history()` skips non user/assistant and
+  empty-content messages (so error bubbles are display-only).
+- **`pages/voice_page.py`** — signals `chat_requested`, `stop_requested`,
+  `restart_requested`, `mute_changed(bool)`; `set_state(key, detail="")`;
+  Stop enabled only for `thinking/generating_speech/speaking`; “Try again”
+  visible only in `error/offline`; preview grid removed.
+- **`main_window.py`** — `MainWindow(theme, store=None, bridge=None)` (bridge
+  required); wires Chat/Voice ⇄ bridge; entering Voice page calls
+  `bridge.start_session()`, leaving calls `stop_session()`;
+  `closeEvent` → `bridge.shutdown()`; `run()` does local
+  `from app.core.bootstrap import create_assistant`, builds `EngineBridge` +
+  `MainWindow(theme, bridge=bridge)`, shuts down in `finally`.
+- Label updates: `TopBar` pill “Chat & voice live”; `Sidebar` “Local voice ·
+  Groq AI”, footer note, “v0.1.0 · Stage 3 voice engine”; `waveform.py`
+  `VOICE_STATES` descriptions; `ChatComposer` mic tooltip “Microphone — opens
+  Voice mode”; `main.py` docstring. **`main_window.py`/`bridge.py` source must
+  not contain** `sounddevice`, `faster_whisper`, `groq`, `kokoro`, `sqlite3`
+  even in comments (raw-source test).
+
+### Tests
+- `tests/unit/test_ai_provider.py` (9), `test_voice_input.py` (10),
+  `test_tts_manager.py` (6), `test_speech_to_text.py` (5),
+  `test_assistant.py` (25), rewritten `test_ui_smoke.py` (30, `FakeAssistant` +
+  real `EngineBridge`), new `tests/integration/test_ui_engine_integration.py`
+  (3, real MainWindow + EngineBridge + Assistant worker + fakes).
+
+## Verified in Stage 3
+
+- `.\venv\Scripts\python.exe -m pytest -q` → 95 passed (see `TESTING.md`).
+- Real smoke: Silero load/P(silence); Kokoro worker 3.05 s audio (first request
+  36.9 s incl. pipeline load; follow-up 2.65 s audio in 4.0 s); Whisper
+  transcribed Kokoro speech (`ja` p=0.99, 3.7 s); real mic open + 40 chunks;
+  real playback 1.8 s in 2.08 s; real bootstrap+UI offscreen with no key (Voice
+  ERROR detail, mic not opened, text error bubble, clean close); `main.py`
+  alive 6 s offscreen.
+- Not verified: live Groq call, live voice loop in GUI, human barge-in on
+  speakers/headphones (no `.env` key yet).
 
 ## Important paths & commands
 
 ```powershell
 cd "C:\Users\user\Desktop\AI assistent"
 
-# Launch the desktop UI preview
+# Launch the desktop app (needs .env key for live replies)
 .\venv\Scripts\python.exe main.py
 
-# Tests (headless; the UI test module sets QT_QPA_PLATFORM=offscreen itself)
-.\venv\Scripts\python.exe -m pytest
+# Tests (headless; test modules set QT_QPA_PLATFORM=offscreen themselves)
+$env:PYTHONIOENCODING='utf-8'; $env:QT_QPA_PLATFORM='offscreen'
+.\venv\Scripts\python.exe -m pytest -q
 
-# Activate interactively
-.\venv\Scripts\Activate.ps1
-
-# Git
-git status
-git log --oneline -5
+# Japanese piped to Python stdin needs UTF-8 PowerShell output encoding
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 ```
 
 - Original prototypes (read-only, never modify):
-  `C:\Users\user\Desktop\japanese-voice-ai`, `C:\Users\user\Desktop\kokoro-tts`
-- User's Groq key exists only in `japanese-voice-ai\.env`; the new project still
-  has **only `.env.example`**. Do not copy the key or print it. For live Groq in
-  Stage 3, ask the user to create the project `.env` (or explicitly confirm
-  copying).
-- HF caches exist at `%USERPROFILE%\.cache\huggingface\hub`
-  (`models--Systran--faster-whisper-base`, `models--hexgrad--Kokoro-82M`).
+  `C:\Users\user\Desktop\japanese-voice-ai`, `C:\Users\user\Desktop\kokoro-tts`.
+- The user's Groq key exists only in `japanese-voice-ai\.env`; the project has
+  only `.env.example`. **Do not copy or print it without explicit user
+  confirmation.** To enable live testing, the user can run
+  `Copy-Item .env.example .env` then paste their key into `GROQ_API_KEY=...`.
+- Runtime data dir: `%LOCALAPPDATA%\PersonalAI` (`audio_cache/` holds transient
+  `tts_*.wav` files, deleted after playback/cancel).
+- HF caches: `%USERPROFILE%\.cache\huggingface\hub` (`models--Systran--
+  faster-whisper-base`, `models--hexgrad--Kokoro-82M`).
 
-## Stage 2 gotchas (learned the hard way)
+## Stage 3 gotchas (learned the hard way)
 
-- **Never connect `theme_changed` with a lambda that captures a widget.** The
-  lambda stays connected after the widget's C++ object is deleted (e.g., old
-  chat bubbles after "New conversation") and raises `RuntimeError` on the next
-  theme switch. Always use a bound method on the QObject widget — Qt then
-  auto-disconnects. All current connections follow this rule; keep it that way.
-- **Page-fade animation (`MainWindow._fade_in_stack`):** the
-  `QVariantAnimation` deletes itself in `on_finished`; `_fade_anim` must be
-  cleared there and a still-running fade released before starting a new one
-  (otherwise the next page switch touched a deleted C++ object — caught during
-  the first live click-through, fixed, regression test added). Because tests
-  mostly call `show_page(..., animate=False)`, exercise animated switches in
-  tests when touching this code.
-- **Word-wrapped `QLabel` clipping:** adding a wrapped label to a layout with an
-  alignment flag (or stretching it with only a `maximumWidth`) can allocate
-  height for fewer lines than rendered. Current fix: give the label a sensible
-  `setFixedWidth(...)` and place it in a stretch row without alignment flags
-  (`EmptyState`, Voice description). Keep wrapped dialogs/rows without
-  alignment flags.
-- **Chat bubble widths** use a visual-length heuristic (`unicodedata.east_asian_width`
-  counts wide chars as 2 columns) to set a minimum label width; short messages
-  stay compact, long ones get 300 px or 440 px. Bubble max width is 580 px.
-- **Offscreen platform has no system fonts on this machine** — screenshots
-  render tofu boxes and cannot be used to judge text/layout. Automated tests are
-  still fine offscreen (they assert state, not pixels). For visual review, run a
-  temporary script with the default `windows` platform (`win.show()`,
-  `QTimer`-driven `win.grab().save(...)`), then delete the script/screenshots.
-- **Test teardown:** call `QCoreApplication.sendPostedEvents(None,
-  QEvent.Type.DeferredDelete)` after `deleteLater()` or leaked windows pile up
-  and make the next test's `theme.apply(app)` take several seconds.
-- **Settings combos:** use `_combo(...)` which is content-sized between 220–340
-  px; long CJK labels need that width. `QComboBox` arrow comes from static
-  `chevron-down.svg` via QSS.
-- **Theme switch cost** is ~0.7 s for a full QSS re-polish + icon refresh;
-  measured, acceptable for now. If it becomes a problem, consider repolishing
-  per-widget instead of resetting the app stylesheet.
-- **`ConfirmDialog` constructor default is `destructive=True`** (same as
-  `ask()`), giving `variant="danger"` (uses `on_danger` text/icon token: dark
-  text on the light-red dark-theme button, white in light theme).
-- Folder name contains a space — quote paths in PowerShell; `QSS url(...)` for
-  static icons must be quoted.
-- Console encoding: use `$env:PYTHONIOENCODING='utf-8'` when printing Japanese
-  from PowerShell.
+- **Warmup is async and slow:** first Kokoro request blocks the TTS helper
+  thread until the pipeline loads (26–43 s measured, varies). Warmup thread
+  starts only when a configured session begins (Voice page opened). Don't hold
+  `AudioManager`/worker blocking on it; `_tts_lifecycle_lock` guards
+  `tts.start()` vs `shutdown()`.
+- **`ReplyFinished` before TTS:** Chat finalizes the bubble while Voice mode
+  moves to GENERATING_SPEECH. Don't reorder these events or the chat bubble
+  stays busy during speech.
+- **Voice history snapshot:** must be taken *before* emitting `UserUtterance`;
+  otherwise the UI adds the message to the bridge history first and the
+  provider receives the user message twice.
+- **Error bubbles are display-only:** `on_error_occurred` sets `_stream_error_text`
+  and shows it on the placeholder without putting it in message content;
+  `history()` also skips empty content. Keep this invariant.
+- **`deleteLater()` + `sendPostedEvents(None, DeferredDelete)` in test
+  teardown is mandatory** for real-window integration tests too; otherwise
+  hidden windows pile up and later theme re-polish becomes ~10× slower.
+- **PowerShell `$OutputEncoding`** defaults to ASCII (Windows PowerShell 5.1):
+  piping Japanese via a here-string to `python -` turns it into `?`. Set
+  `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`.
+- **Don't write forbidden words in UI source comments:** the raw-source test in
+  `test_ui_smoke.py` scans `main_window.py` and `bridge.py` for
+  `sounddevice|faster_whisper|groq|kokoro|sqlite3`. Use “speech worker process”
+  etc. The PySide6-free test now parses AST imports, so docstrings mentioning
+  PySide6 in `app/core` etc. are fine.
+- **`AudioManager.open_input` re-raises mic errors** (`MicrophoneError` from
+  `MicrophoneStream.start`); `Assistant` catches `VoiceError` and holds ERROR.
+- **`TTSManager.synthesize` cancels cooperatively** via `cancel_event` checked
+  every 50 ms; a late `done` for a cancelled id is discarded and its WAV
+  deleted. `Assistant` also unlinks a late result if it arrives after cancel.
+- VoicePage `set_state(key, detail)` detail is used for error messages and
+  “Microphone muted” — the engine emits `StateChanged(state, detail)`.
+- Stage 2 gotchas still apply (bound-method theme connections, wrapped label
+  layout, offscreen fonts, QSS url quoting, space in the project path).
 
-## Suggested first steps for Stage 3 (Existing voice integration)
+## Suggested first steps for Stage 4 (Streaming pipeline)
 
-1. Re-read `docs/ARCHITECTURE.md` and the prototype `Desktop\japanese-voice-ai\ai_test.py`
-   + `Desktop\kokoro-tts\tts_worker.py` (read-only) for the tested constants and
-   flow.
-2. Build PySide6-free core pieces first, with tests that need no hardware:
-   - `app/core/events.py` (plain-Python event/state types) and
-     `app/core/assistant.py` (orchestrator state machine mirroring
-     `VOICE_STATES` keys: idle, listening, speech_detected, transcribing,
-     thinking, generating_speech, speaking, interrupted, error, offline).
-   - `app/voice/` — `microphone.py` (16 kHz mono float32, 512-frame blocks,
-     bounded queue), `vad.py` (Silero, threshold 0.5, 0.7 s silence, 8-chunk
-     pre-roll, min speech 0.4 s, reset-safe), `stt.py` (Faster-Whisper `base`,
-     CPU int8 singleton), `tts_worker.py` (port persistent subprocess; stdout
-     reserved for JSON protocol, library prints → stderr; run with project
-     `venv`), `audio_manager.py` (single owner of playback, stop/flush, device
-     errors, barge-in detection during playback).
-   - `app/ai/` — `provider.py` interface + `groq_provider.py`
-     (`openai/gpt-oss-20b`, key from `GROQ_API_KEY` via `.env`, mapped errors,
-     non-streaming first or streaming-ready interface).
-3. Add a Qt adapter (e.g., `app/interface/bridge.py`) that translates core
-   events/state changes into signals (queued across threads). Keep UI widgets
-   dumb: they call commands and render state. Hook `VoicePage` to real state
-   (disable/remove the state-preview grid or keep it behind a preview flag), and
-   enable mic/voice buttons in Chat.
-4. Keep `.env` out of git; ask the user to put their `GROQ_API_KEY` in the
-   project `.env` for live Groq testing. Unit tests must use fakes (no key,
-   no mic, no network).
-5. Record manual hardware tests (speakers vs headphones barge-in, mic
-   sensitivity, echo/noise observations) in `docs/TESTING.md`; update
-   `TASKS.md` (Stage 3), `DEVELOPMENT_STATUS.md`, `DECISIONS.md` if anything
-   changes, `CHANGELOG.md`, this file; commit and report.
+1. Add `ChatProvider.stream_chat(messages, *, cancel_event)` (or a streaming
+   method alongside `complete()`) to `app/ai/providers/base.py` +
+   `GroqProvider`: Groq `stream=True`, iterate chunks, check `cancel_event`,
+   close the stream on Stop; keep typed error mapping. Fake-client unit tests.
+2. Add `app/ai/streaming.py`: incremental sentence buffer (Japanese `。！？`,
+   English `.?!`, `\n`, closing quotes/brackets stay with the sentence — no
+   mid-sentence cuts; Nepali `।` danda too), with unit tests.
+3. Extend `Assistant` voice turns: provider deltas → `ReplyDelta` events (keep
+   chat live-updating) + SentenceBuffer → bounded sentence queue (maxsize ~8) →
+   `TTSManager.synthesize` per sentence → ordered playback with monotonic
+   generation/turn id; anything from an older generation dropped. Emit
+   `ReplyFinished` when the text stream completes (bubble final) while speech
+   continues; `SPEAKING` starts with the first audio chunk.
+4. Cancellation at every stage (Stop, barge-in, session stop, shutdown): cancel
+   provider stream, flush sentence queue, cancel pending TTS request ids
+   (late WAVs deleted), stop playback; record timings (capture/STT/first
+   token/completion/first audio/total) — maybe a `TimingEvent` / Activity feed.
+5. Tests: deterministic fake streaming provider + fake TTS worker timings for
+   sentence ordering, no overlapping audio, stale audio never plays, cancel in
+   each stage; update UI tests/integration for streaming deltas.
+6. Update docs (`TASKS.md`, `DECISIONS.md`, `TESTING.md`, `DEVELOPMENT_STATUS.md`,
+   `HANDOFF.md`, `CHANGELOG.md`), commit Stage 4, report.
 
 ## Open questions / notes for the user
 
-- Review the Stage 2 UI preview before Stage 3: window feel, colors, page
-  layouts, anything to adjust. Non-theme/memory Settings controls are visual
-  placeholders by design until Stages 3/5/7/8.
-- Start of Stage 3 needs the project `.env` with `GROQ_API_KEY` for live AI.
-- Stage 5 wake-word engine is still provisional (D-006: openWakeWord vs
-  Porcupine vs Vosk); decide after measurements.
+- Add `GROQ_API_KEY` to the project `.env` (or explicitly confirm copying from
+  `japanese-voice-ai\.env`) so live Groq text + voice loop + barge-in can be
+  tested and recorded in `TESTING.md`.
+- Human check needed: Voice mode on headphones (default recommendation) vs
+  laptop speakers — does the assistant's own voice trigger barge-in? Note
+  findings for Stage 4/8 tuning.
+- Stage 5 wake-word engine remains provisional (D-006).

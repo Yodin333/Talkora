@@ -6,10 +6,13 @@ local voice activity detection (Silero VAD), Groq streaming AI responses, local
 Japanese speech generation (Kokoro TTS), interruption, wake word, conversation
 history and personal memory.
 
-> **Current status: Stage 0, 1 and 2 complete — interactive desktop UI preview.**
-> The UI runs with demo/mock data (simulated replies, sample timings, in-memory
-> history and memory). Real voice, AI, storage and persistent settings arrive in
-> Stages 3–7. See [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
+> **Current status: Stages 0–3 implemented — live text chat + Voice mode
+> (non-streaming voice engine).** Chat and Voice mode use the real engine
+> (Groq, Silero VAD, Faster-Whisper, Kokoro TTS) when `GROQ_API_KEY` is set in
+> `.env`; without a key Voice mode shows a clear missing-key message. Chat
+> history, Memory and Activity still use in-memory sample data, and streaming
+> speech arrives in Stage 4. See
+> [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
 > [`docs/TASKS.md`](docs/TASKS.md).
 
 ## Project location
@@ -73,13 +76,18 @@ notepad .env
 .\venv\Scripts\python.exe main.py
 ```
 
-This opens the **Personal AI** desktop window (UI preview, no API key needed).
-Useful shortcuts: `Ctrl+N` new conversation, `Ctrl+1…6` switch pages, `Ctrl+M`
-mute microphone in Voice mode, `Enter` send / `Shift+Enter` new line.
+This opens the **Personal AI** desktop window. Useful shortcuts: `Ctrl+N` new
+conversation, `Ctrl+1…6` switch pages, `Ctrl+M` mute microphone in Voice mode,
+`Enter` send / `Shift+Enter` new line. Open **Voice mode** to start a voice
+session (microphone opens only while that page is open).
 
-> The preview uses in-memory demo data only — history and memories reset when
-> you close the app, and replies are simulated. Live AI/speech start in Stage 3
-> (which needs your `GROQ_API_KEY` in `.env`).
+> **Chat** needs `GROQ_API_KEY` in `.env` for live replies; without it an error
+> bubble explains what to add. **Voice mode** also needs the key (it shows a
+> “Try again” button). Speech recognition and speech generation run locally
+> with Silero, Faster-Whisper and Kokoro; the first voice reply is slow because
+> models load once. Conversations/history/memories are still in-memory and
+> reset on exit (Stage 6 adds SQLite). Use headphones for voice mode — there is
+> no echo cancellation yet.
 
 ## Running tests
 
@@ -112,10 +120,10 @@ AI assistent/
 │   ├── DEPENDENCY_MIGRATION.md
 │   └── dependency-snapshots/  # pip freeze of the two original environments
 ├── app/
-│   ├── core/                  # config.py (paths + .env); events/logging/assistant later
-│   ├── interface/             # main_window, pages, components, themes, icons, mock_data
-│   ├── voice/                 # microphone, vad, stt, tts, audio_manager, wake_word (Stage 3+)
-│   ├── ai/                    # providers, streaming, conversation, prompts (Stage 3+)
+│   ├── core/                  # config, events, assistant orchestrator, bootstrap
+│   ├── interface/             # main_window, bridge, pages, components, themes, icons, mock_data
+│   ├── voice/                 # microphone, vad, speech_to_text, tts_worker, text_to_speech, audio_manager, errors
+│   ├── ai/                    # prompts, providers/ (base, groq_provider); streaming in Stage 4
 │   └── storage/               # database, history, memory (Stage 6)
 ├── assets/
 │   ├── icons/                 # 27 line SVG icons, recolored per theme
@@ -134,8 +142,11 @@ Microphone → Silero VAD → Faster-Whisper → Groq (streaming text)
 Speaker ← AudioManager ← Kokoro worker (sentence-level TTS, 24 kHz)
 ```
 
-The interface only talks to the core service layer. The core layer never imports
-PySide6, so a future FastAPI backend and web frontend can reuse it unchanged.
+Stage 3 currently does this **non-streaming** (one full reply, then one Kokoro
+synthesis of the whole reply); Stage 4 replaces the text step with streaming +
+sentence-level TTS. The interface only talks to the core service layer through
+`EngineBridge`. The core layer never imports PySide6, so a future FastAPI
+backend and web frontend can reuse it unchanged.
 
 ## Documentation index
 

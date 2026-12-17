@@ -20,8 +20,11 @@ needed to continue belongs in this repository.
   folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stage 0, 1 and 2 complete (desktop UI preview with mock data).
-  **Stage 3 (existing voice integration) is next.**
+- **Status:** Stages 0–3 implemented (Stage 3 = live non-streaming text chat +
+  Voice mode wired to a PySide6-free engine; 95 tests passing). Live Groq /
+  full voice-loop manual test is pending `GROQ_API_KEY` in the project `.env`.
+  **Stage 4 (streaming pipeline) is next.** History/Memory/Activity pages still
+  use in-memory sample data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
   `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.
@@ -111,12 +114,17 @@ branch) when safe. Git identity is configured globally on this machine.
 
 ## Current next step
 
-**Stage 3 — Existing voice integration** (see `docs/TASKS.md` and
-`docs/HANDOFF.md`): port microphone capture, Silero VAD, Faster-Whisper, Groq
-provider, Kokoro persistent worker and `AudioManager` into PySide6-free
-packages, then connect them to the Stage 2 UI through a Qt adapter. Stage 2
-(desktop UI preview, mock data) is complete; check with the user before
-replacing the preview/demo data with live engine state.
+**Stage 4 — Streaming pipeline** (see `docs/TASKS.md` and `docs/HANDOFF.md`):
+Groq `stream_chat` with cooperative cancellation, sentence buffer (Japanese /
+English / Nepali punctuation aware), bounded sentence queue → Kokoro worker,
+ordered non-overlapping playback starting before the full reply finishes,
+cancellation at every stage with monotonic generation ids, timing
+instrumentation and error handling. Before/alongside Stage 4: when the user adds
+`GROQ_API_KEY` to the project `.env`, run the live Groq + voice-loop + barge-in
+manual test and record it in `docs/TESTING.md`.
+
+Stage 3 details, file map and gotchas are in `docs/HANDOFF.md`; do not re-port
+the voice engine — it exists and is tested.
 
 ## Known gotchas
 
@@ -135,5 +143,26 @@ replacing the preview/demo data with live engine state.
 - Qt `offscreen` platform has no system fonts on this machine (screenshots show
   missing-glyph boxes). Automated UI tests run offscreen; visual checks need the
   default `windows` platform.
-- UI tests (`tests/unit/test_ui_smoke.py`) flush deferred deletes in teardown;
-  keep that or old windows pile up and slow later tests.
+- UI tests (`tests/unit/test_ui_smoke.py`) and the real-window integration
+  tests (`tests/integration/test_ui_engine_integration.py`) must `deleteLater()`
+  their `MainWindow` and flush deferred deletes (`sendPostedEvents(None,
+  DeferredDelete)`) in teardown; otherwise hidden windows pile up and every
+  later `theme.apply()` becomes ~10× slower.
+- Raw-source UI test: `app/interface/main_window.py` and `bridge.py` must not
+  contain the strings `sounddevice`, `faster_whisper`, `groq`, `kokoro`,
+  `sqlite3` even in comments/docstrings. `main_window.run()` imports
+  `app.core.bootstrap.create_assistant` lazily (local import).
+- Windows PowerShell 5.1 `$OutputEncoding` is ASCII by default: piping Japanese
+  via a here-string into `python -` turns text into `?`. Set
+  `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` first, or run a
+  script file / `-c`.
+- Stage 3 voice engine: `Assistant` is non-streaming (one provider `complete()`
+  + one `tts.synthesize()` per reply) with one worker thread, bounded command
+  queue and helper threads polled every 50 ms. First Kokoro synthesis includes
+  a one-time pipeline load (26–43 s measured); warmup runs in a background
+  thread when a configured voice session starts.
+- No echo cancellation: barge-in listens through the mic while speaking, so
+  open speakers can self-trigger; headphones are the documented default.
+- Live Groq/voice test needs `GROQ_API_KEY` in the **project** `.env`, which
+  still does not exist; never copy it from `japanese-voice-ai\.env` without the
+  user's explicit confirmation.

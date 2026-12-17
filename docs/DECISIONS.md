@@ -174,3 +174,125 @@ Two minor deviations from `DESIGN_SYSTEM.md` for legibility: settings sub-nav
 buttons use the checkable `NavItem` variant (`subnav`), and a `on_danger` token
 was added so text/icons on the red danger button stay readable in both themes
 (dark text on the light-red dark-theme button).
+
+## D-016 — Stage 3 orchestrator: one worker thread + bounded command queue + polled helper threads
+**Date:** 2026-12-17 · **Status:** Accepted
+
+`app.core.assistant.Assistant` owns one daemon worker thread (`assistant-worker`)
+that runs the whole state machine. Public methods (`start_session`,
+`stop_session`, `restart_session`, `send_text(text, history)`,
+`regenerate(history)`, `stop_response`, `set_muted`, `shutdown`) only enqueue
+small commands into a bounded queue (max 64, drop-oldest on overflow). Events
+are plain dataclasses (`app.core.events`) delivered to listeners on the worker
+thread; `EngineBridge` turns them into queued Qt signals.
+
+Calls that can block (Groq `complete()`, TTS synthesis) run on short-lived
+daemon helper threads; the worker polls the result queue every `poll_interval_s`
+(50 ms) while pumping commands, so Stop/session end stay responsive without
+needing to interrupt a network call. Cancellation uses a per-reply
+`threading.Event` (`_active_cancel`) plus a `_stop_requested` flag; a
+`session_token` Event marks whether the voice session is still alive. Late
+provider/TTS results after cancellation are ignored (late WAVs are deleted).
+Stage 3 does not hard-kill the Groq HTTP request — the reply is simply dropped.
+
+Alternatives: asyncio event loop (would add async plumbing to the Qt bridge and
+make blocking Whisper/Kokoro calls awkward); one thread per turn (rejected:
+uncontrolled threads and race-prone state).
+
+## D-017 — Stage 3 keeps the prototype's non-streaming turns; Stage 4 adds streaming
+**Date:** 2026-12-17 · **Status:** Accepted
+
+Matching the existing working prototype (`ai_test.py`), a voice turn is:
+transcribe → one complete Groq reply → one Kokoro synthesis of the whole reply
+→ playback. `ReplyStarted` → `ReplyDelta(full text)` → `ReplyFinished(text,
+False)` still emits through the same event API that Stage 4 will use for token
+deltas, so the UI needs no change when streaming arrives. `ReplyFinished` is
+emitted **before** TTS starts, so the chat bubble is final while the voice page
+shows Generating speech / Speaking.
+
+Text turns (Chat page) only call the provider: they never speak and never emit
+`UserUtterance` or open the microphone. Voice turns snapshot conversation
+history *before* emitting `UserUtterance`, so the new utterance is included in
+the provider request exactly once even though the UI adds it to history when it
+receives the event.
+
+## D-018 — Error policy: recoverable errors auto-return, configuration/device errors wait for “Try again”
+**Date:** 2026-12-17 · **Status:** Accepted
+
+- Provider/STT/TTS errors during a turn emit `ErrorOccurred(message)` +
+  `ReplyFinished("", True)` and show the ERROR state for `error_display_s`
+  (2.0 s), then return to LISTENING (voice session active) or IDLE (text turn).
+- Errors that make listening impossible — missing `GROQ_API_KEY` at session
+  start, microphone cannot open / fails during a session — show ERROR and stay
+  there (no mic, no warmup) until `restart_session` (“Try again”) or
+  `stop_session`. This avoids a silent retry loop on a hot error.
+- In Chat, an error bubble is display-only: the bubble shows the message, but
+  the message content in history stays empty so errors are never sent back to
+  the model; Retry removes the bubble and calls `regenerate(history)`.
+- Provider errors are typed (`ProviderError` subclasses) with user-safe
+  messages; raw exceptions/SDK details are logged by type only (never the key).
+- `ChatProvider.missing_configuration_message()` lets the provider supply a
+  specific hint; `GroqProvider` says to add `GROQ_API_KEY` to `.env` and restart.
+
+## D-019 — Barge-in and echo behaviour: same detector, no echo cancellation
+**Date:** 2026-12-17 · **Status:** Accepted (hardware comparison pending)
+
+While the assistant speaks, microphone chunks are still read from
+`AudioManager` and fed to the same Silero model + `SpeechDetector` used for
+listening (the detector keeps a pre-roll ring buffer and was reset at playback
+start). When `SPEECH_STARTED` fires, playback stops immediately, the state
+becomes INTERRUPTED, and `_capture_barge_in()` keeps feeding the same detector
+until `SPEECH_ENDED` (or `SPEECH_TOO_SHORT` aborts) so the user's complete new
+utterance — including its first chunk — is transcribed and processed as the
+next turn. The UI theme and voice page are unchanged.
+
+There is **no acoustic echo cancellation (AEC)**. On open speakers the
+assistant's own voice can be picked up by the microphone and trigger a false
+barge-in (self-interruption loop); headphones are the supported default. Real
+speaker-vs-headphone behaviour still has to be recorded manually in
+`docs/TESTING.md`. Mic sensitivity settings are deferred to Stage 7; baseline
+constants (threshold 0.5, min speech 0.4 s, silence 0.7 s, pre-roll 8 chunks)
+stay as in D-010.
+
+## D-020 — Engine lifecycle in the desktop app
+**Date:** 2026-12-17 · **Status:** Accepted
+
+- `run()` lazily imports `app.core.bootstrap.create_assistant()` (keeps
+  `main_window.py` free of AI/audio imports), wraps it in `EngineBridge`, and
+  injects the bridge into `MainWindow(theme, bridge=...)`.
+- The voice session is active only while the Voice mode page is open:
+  entering the page calls `bridge.start_session()`, leaving it calls
+  `stop_session()`. Switching between other pages does nothing.
+- Models load lazily on the first voice session via a daemon warmup thread (in
+  order: Silero → Whisper → Kokoro worker `start()`), guarded by
+  `_tts_lifecycle_lock` so shutdown cannot race a worker start. First Kokoro
+  reply pays the one-time pipeline load (~26–43 s measured).
+- `shutdown()` (also called from `MainWindow.closeEvent` and `run()`'s
+  `finally`) flags shutdown, wakes the worker, joins it (6 s timeout), then
+  calls `tts.shutdown(timeout=3)` and `audio.close()`; idempotent.
+- `EngineBridge` also owns the thread-safe history snapshot (`snapshot_history`)
+  registered as the Assistant's `history_provider`; `ChatPage.history_changed`
+  feeds `bridge.set_history`.
+- VoicePage mute now emits `mute_changed(bool)` → `bridge.set_muted`; the
+  engine closes the microphone and shows LISTENING with detail
+  “Microphone muted”; unmuting reopens, flushes and resets VAD/detector.
+
+## D-021 — Stage 3 UI wiring: demo logic removed, pages stay dumb
+**Date:** 2026-12-17 · **Status:** Accepted
+
+`ChatPage(theme, store, bridge)` no longer contains timers or demo replies. It
+adds a hidden assistant placeholder on `ReplyStarted`, fills it on
+`ReplyDelta`, finalizes on `ReplyFinished` and shows errors via
+`ErrorOccurred`. Voice utterances and replies from the engine appear in the
+same timeline, so voice and text conversations share one history (in-memory
+until Stage 6). `Pending`/empty cancelled placeholders are removed. `send_text`
+and `regenerate` pass the history captured before the user message so the
+engine adds the new user message itself.
+
+`VoicePage` lost the Stage 2 preview state grid (states now come only from the
+engine) and gained signals `stop_requested`, `restart_requested`,
+`mute_changed(bool)` plus a hidden “Try again” button shown in `error`/
+`offline`. State pills/labels updated: top bar “Chat & voice live”, sidebar
+“Local voice · Groq AI” / “v0.1.0 · Stage 3 voice engine”, composer mic tooltip
+“Microphone — opens Voice mode”. History, Memory and Activity pages remain
+sample/mock data until later stages.

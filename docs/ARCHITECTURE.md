@@ -1,8 +1,9 @@
 # Architecture — Personal AI
 
-Status: **Stage 1 baseline**. This document describes both what exists today and
-the target design for the next stages. When the design changes, update this file
-and record the reason in `docs/DECISIONS.md`.
+Status: **Stage 3 baseline** (§4 marks what exists today; Stage 3 voice engine is
+non-streaming, Stage 4 adds streaming). This document describes both what exists
+today and the target design for the next stages. When the design changes, update
+this file and record the reason in `docs/DECISIONS.md`.
 
 ## 1. Design principles
 
@@ -22,24 +23,27 @@ and record the reason in `docs/DECISIONS.md`.
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │ app.interface (PySide6)                                     │
-│  main_window.py · pages/ · components/ · themes/            │
+│  main_window.py · bridge.py · pages/ · components/ · themes/│
 └───────────────▲───────────────────────────┬─────────────────┘
-                │ state / events / signals  │ commands (send, stop, mute, …)
+                │ queued Qt signals (events)│ commands (send, stop, mute, …)
 ┌───────────────┴───────────────────────────▼─────────────────┐
 │ app.core                                                    │
-│  assistant.py (orchestrator) · events.py · config.py ·      │
-│  logging.py                                                 │
+│  assistant.py (orchestrator) · events.py · bootstrap.py ·   │
+│  config.py · logging.py (later)                             │
 └───────┬───────────────────┬───────────────────┬─────────────┘
         │                   │                   │
 ┌───────▼────────┐  ┌───────▼────────┐  ┌───────▼─────────────┐
 │ app.voice      │  │ app.ai         │  │ app.storage         │
-│ microphone.py  │  │ streaming.py   │  │ database.py         │
-│ vad.py         │  │ conversation.py│  │ history.py          │
-│ speech_to_text │  │ prompts.py     │  │ memory.py           │
+│ microphone.py  │  │ streaming.py*  │  │ database.py*        │
+│ vad.py         │  │ conversation.py*│ │ history.py*         │
+│ speech_to_text │  │ prompts.py     │  │ memory.py*          │
 │ text_to_speech │  │ providers/     │  │                     │
-│ audio_manager  │  │  base.py groq  │  │                     │
-│ wake_word.py   │  │                │  │                     │
+│ tts_worker.py  │  │  base.py groq  │  │                     │
+│ audio_manager  │  │                │  │                     │
+│ errors.py      │  │                │  │                     │
+│ wake_word.py*  │  │                │  │                     │
 └────────────────┘  └────────────────┘  └─────────────────────┘
+                                                   * = later stage
 ```
 
 Rule: arrows only point **down**. `app.voice`/`app.ai`/`app.storage` must not
@@ -74,46 +78,58 @@ error recovery, no timing measurements.
 - `config.py` — **exists**: project root, per-user data dir
   (`%LOCALAPPDATA%\PersonalAI` or `PERSONAL_AI_DATA_DIR`), DB path, logs dir,
   audio cache dir, `.env` loading (no override, no logging of values).
-- `events.py` — typed application events/state enum (Idle, Listening,
-  SpeechDetected, Transcribing, Thinking, GeneratingSpeech, Speaking,
-  Interrupted, Error, Offline) so UI stays decoupled (Qt signals in an adapter).
+- `events.py` — **exists (Stage 3)**: plain-Python dataclasses `StateChanged`,
+  `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`,
+  `ErrorOccurred` and `AssistantState` enum with the 10 UI state keys.
+- `assistant.py` — **exists (Stage 3)**: orchestrator/state machine; single
+  worker thread + bounded command queue; owns turn lifecycle and connects
+  VAD/STT/AI/TTS/audio; commands `start_session`, `stop_session`,
+  `restart_session`, `send_text`, `regenerate`, `stop_response`, `set_muted`,
+  `shutdown`; emits events to listeners. Stage 3 replies are non-streaming.
+- `bootstrap.py` — **exists (Stage 3)**: `create_assistant()` builds the real
+  engine (loads `.env`, ensures data dirs, constructs the services).
 - `logging.py` — rotating file logging in `logs_dir`, redaction of secrets,
-  debug toggle.
-- `assistant.py` — orchestrator/state machine; owns turn lifecycle, connects
-  VAD/STT/AI/TTS/audio; exposes command methods (`start_listening`,
-  `send_text`, `stop_response`, `interrupt`, `shutdown`) and event stream.
+  debug toggle (later stage).
 
 ### app/voice
-- `microphone.py` — device enumeration/selection, bound stream, disconnect
-  handling, mute.
-- `vad.py` — Silero wrapper, pre-roll ring buffer, speech start/stop detection,
-  configurable threshold/silence/min-speech, reset-safe.
-- `speech_to_text.py` — Faster-Whisper singleton, transcribe float32 16 kHz
-  mono, returns text + detected language + timings.
-- `text_to_speech.py` — manager for the persistent Kokoro worker process
-  (start/stop/restart/cancel, request ids, ordered chunks, protocol framing).
-- `audio_manager.py` — **single owner** of audio I/O: input queue, VAD feed,
-  playback queue, immediate stop + queue flush, device change/disconnect,
-  cleanup.
+- `microphone.py` — **exists**: device listing, `MicrophoneStream` bound to
+  16 kHz mono float32 / 512-frame blocks, bounded drop-oldest queue, friendly
+  start errors.
+- `vad.py` — **exists**: `SpeechDetector` (pre-roll ring buffer, threshold,
+  silence timeout, min speech, reset-safe), `SileroVadModel` wrapper
+  (loaded once, `reset_states()` between utterances).
+- `speech_to_text.py` — **exists**: Faster-Whisper singleton (base, CPU, int8),
+  returns text + detected language + timings.
+- `text_to_speech.py` — **exists**: manager for the persistent Kokoro worker
+  (start/stop/restart, request ids, cooperative cancel, late-file cleanup,
+  protocol framing).
+- `audio_manager.py` — **exists**: **single owner** of audio I/O: input
+  open/close/flush/read, playback start/stop/poll, device setters, cleanup.
+- `tts_worker.py` — **exists**: subprocess entry point, loads Kokoro once,
+  reads JSON-line requests `{id, text, voice, speed, lang, out}`, replies with
+  protocol events (`ready` / `done {id, out, sample_rate, duration_s}` /
+  `error` / `fatal`). Stage 4 adds sentence-chunk events if needed.
+- `errors.py` — **exists**: typed user-safe voice errors.
 - `wake_word.py` — local wake-word detection isolated from normal STT;
   mic only active while feature enabled; Stage 5.
-- `tts_worker.py` (new, ported) — subprocess entry point, loads Kokoro once,
-  reads JSON-line requests `{id, text, voice, speed, lang}`, replies with
-  chunk events (`{id, type: "audio", path|pcm, sample_rate}` / `done` / `error`).
 
 ### app/ai
-- `providers/base.py` — `ChatProvider` protocol: `stream_chat(messages, **opts)`
-  yields text deltas; supports cancellation; raises typed provider errors.
-- `providers/groq_provider.py` — Groq implementation using env key, model from
-  settings (default `openai/gpt-oss-20b`), timeouts and error mapping.
-- `streaming.py` — incremental sentence splitter (handles `。！？`, `.?!`, `\n`,
-  quotes/brackets not split mid-sentence), feeds bounded TTS queue.
-- `prompts.py` — system prompts: default Japanese reply, short natural answers,
-  two styles (helpful assistant / conversation partner), memory injection.
+- `providers/base.py` — **exists**: `ChatProvider` ABC with
+  `complete(messages)` (Stage 3), `is_configured()`,
+  `missing_configuration_message()` and typed `ProviderError` subclasses.
+  Stage 4 adds `stream_chat(messages, *, cancel_event)` yielding text deltas.
+- `providers/groq_provider.py` — **exists**: Groq implementation using env key,
+  model `openai/gpt-oss-20b`, timeout/retries and error mapping.
+- `prompts.py` — **exists**: `DEFAULT_SYSTEM_PROMPT` (short Japanese-default
+  replies), `clean_history`, `build_messages`; response styles and memory
+  injection later.
+- `streaming.py` — incremental sentence splitter (handles `。！？`, `.?!`,
+  `\n`, Nepali danda, quotes/brackets not split mid-sentence), feeds bounded
+  TTS queue (Stage 4).
 - `conversation.py` — builds message context from history + memory, manages
-  turn-taking, cancellation propagation.
+  turn-taking, cancellation propagation (later).
 
-### app/storage
+### app/storage (Stage 6)
 - `database.py` — SQLite connection management (WAL, foreign keys), migrations.
 - `history.py` — conversations/messages CRUD, search, rename, delete, restore,
   timestamps, order.
@@ -121,13 +137,21 @@ error recovery, no timing measurements.
   only explicit/appropriate facts are saved (never auto-save whole chats).
 
 ### app/interface
-- `main_window.py` — shell, navigation sidebar (New conversation, Chat history,
-  Voice mode, Memory, Activity, Settings), stacked pages, wires core events.
+- `main_window.py` — **exists**: shell, sidebar, stacked pages; builds
+  `EngineBridge` wiring (Chat/Voice ⇄ engine), starts/stops the voice session
+  on entering/leaving Voice mode, shuts the engine down on close; `run()`
+  lazily imports `app.core.bootstrap`.
+- `bridge.py` — **exists (Stage 3)**: `EngineBridge(QObject)` — converts
+  Assistant events to queued Qt signals, forwards commands, owns the
+  thread-safe history snapshot registered as the history provider.
 - `themes/` — design tokens + QSS for dark (default) and light themes.
-- `components/` — MessageBubble, SidebarItem, Waveform, StatusIndicator,
-  VoiceOrb/mic button, toast/banner, settings controls.
-- `pages/` — `chat_page.py`, `voice_page.py`, `history_page.py`,
-  `memory_page.py`, `activity_page.py`, `settings_page.py`.
+- `components/` — Sidebar, TopBar, NavItem, BrandMark, StatusPill,
+  ToggleSwitch, Waveform, EmptyState, MessageBubble, ChatComposer,
+  ConfirmDialog, TextInputDialog.
+- `pages/` — `chat_page.py` & `voice_page.py` (wired to live engine in
+  Stage 3), `history_page.py`, `memory_page.py`, `activity_page.py`,
+  `settings_page.py` (still sample data/placeholders until later stages).
+- `mock_data.py` — in-memory `MockStore` (Stage 6 replaces with SQLite).
 
 ## 5. Streaming speech pipeline (Stage 4)
 
@@ -163,21 +187,55 @@ any → ERROR / OFFLINE (recoverable → IDLE)
 `INTERRUPTED` is shown briefly when barge-in stops playback; the captured new
 utterance immediately re-enters at `TRANSCRIBING`.
 
+**Stage 3 implemented flow (non-streaming):**
+
+- Voice session: `start_session()` → if provider unconfigured → `ERROR` (held,
+  no mic) until restart/stop. Otherwise LISTENING (mic open).
+  Speech → SPEECH_DETECTED → TRANSCRIBING → THINKING (`ReplyStarted`,
+  `ReplyDelta(full)`, `ReplyFinished`) → GENERATING_SPEECH (Kokoro) → SPEAKING
+  (playback, mic still fed to VAD) → LISTENING. Barge-in during SPEAKING →
+  INTERRUPTED → capture complete new utterance → TRANSCRIBING …; Stop (explicit)
+  during THINKING/GENERATING_SPEECH/SPEAKING → INTERRUPTED (~0.5 s) → LISTENING.
+- Text turns: THINKING → `ReplyFinished` → IDLE; cancelled → INTERRUPTED → IDLE;
+  error → ERROR (2 s) → IDLE. They never emit `UserUtterance` and never open
+  the microphone or speak.
+- Recoverable turn errors (provider/STT/TTS): ERROR (`detail` = message) for
+  `error_display_s` (2 s) → LISTENING/IDLE. Unrecoverable-for-now conditions
+  (missing API key at session start, microphone cannot open): ERROR held until
+  “Try again” (`restart_session`) or `stop_session`.
+- Mute: LISTENING with `detail="Microphone muted"`, microphone closed; unmute
+  reopens + flushes + resets VAD/detector.
+
 ## 7. Concurrency model
 
-- **UI thread:** Qt event loop only; receives events through queued signals;
-  never blocks on models, network or audio.
-- **Capture:** `sounddevice` callback puts copies into a bounded queue; a worker
-  consumes chunks for VAD/pre-roll.
-- **Voice worker(s):** dedicated long-lived thread(s) for VAD/STT and one for AI
-  streaming + TTS coordination in `app.core.assistant` (or small executor), all
-  stoppable via events; explicit lifecycle owned by `Assistant`.
-- **Kokoro:** separate persistent subprocess so its memory can be reclaimed and
-  a crash does not take down the UI; restarted lazily.
-- **Playback:** `AudioManager` playback thread/stream; `stop_playback()` stops
-  stream and flushes queued audio atomically with generation bump.
-- All queues bounded; drop stale audio on interruption; `queue.task_done()` and
-  sentinel-based shutdown.
+- **UI thread:** Qt event loop only; receives events through queued signals
+  (`EngineBridge` converts worker-thread events to Qt signals); never blocks on
+  models, network or audio. Widgets send commands through the bridge.
+- **Assistant worker:** one daemon thread (`assistant-worker`) runs the state
+  machine. Public methods enqueue commands into a bounded queue (64, drop
+  oldest on overflow); the worker pumps commands inside every poll loop so
+  `stop_session`, `stop_response`, `set_muted`, `restart_session` and
+  `shutdown` are handled promptly.
+- **Helper threads:** provider `complete()` and `tts.synthesize()` run on
+  short-lived daemon threads; the worker polls their result queue every 50 ms
+  and can abandon the result on cancel (per-reply `cancel_event` +
+  `_stop_requested`), deleting late WAV files. A warmup daemon thread loads
+  Silero → Whisper → starts the Kokoro worker on the first configured session.
+- **Capture:** `sounddevice` callback puts copies into a bounded drop-oldest
+  queue (`MicrophoneStream`, 64 chunks); `AudioManager` is the sole owner;
+  the worker reads chunks and feeds Silero + `SpeechDetector`.
+- **Kokoro:** separate persistent subprocess (`python -m app.voice.tts_worker`)
+  so its memory can be reclaimed and a crash does not take down the UI; the
+  manager restarts it lazily on the next request. `TTSManager` uses request ids
+  and a stdout reader thread; cancelled ids are discarded.
+- **Playback:** `AudioManager` wraps `sounddevice` non-blocking playback;
+  `stop_playback()` (callable from any thread) stops immediately. During
+  playback the worker keeps reading mic chunks for barge-in detection.
+- **Shutdown:** `Assistant.shutdown()` flags shutdown, joins the worker (6 s),
+  then `tts.shutdown(3 s)` (stdin close → wait → terminate → kill) and
+  `audio.close()`; idempotent. Stage 4 will add monotonic generation ids so
+  late sentence audio can never play.
+- All queues bounded; drop stale input on mute/unmute and after turns.
 
 ## 8. Data storage (Stage 6; schema draft)
 

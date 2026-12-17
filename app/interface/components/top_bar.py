@@ -37,7 +37,7 @@ class TopBar(QWidget):
 
         layout.addStretch(1)
 
-        self._status = StatusPill(theme, "UI preview · mock data", "neutral", self)
+        self._status = StatusPill(theme, "Chat & voice live", "accent", self)
         layout.addWidget(self._status, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._theme_btn = QPushButton(self)

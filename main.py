@@ -1,8 +1,15 @@
 """Personal AI — application entry point.
 
-Stage 1 scaffold: the desktop interface is implemented in Stage 2. Once
-``app.interface.main_window.run`` exists this entry point launches it;
-until then it prints a short status message and exits cleanly.
+Launches the PySide6 desktop application (``app.interface.main_window.run``),
+which builds the real voice/AI engine through ``app.core.bootstrap`` and wires
+it to the UI through ``EngineBridge``.
+
+Run with the project virtual environment::
+
+    .\\venv\\Scripts\\python.exe main.py
+
+Live AI replies need ``GROQ_API_KEY`` in the project ``.env`` (see
+``.env.example``). Without it the app still opens and shows a clear message.
 """
 
 from __future__ import annotations
@@ -15,9 +22,9 @@ def main() -> int:
     try:
         from app.interface.main_window import run
     except ImportError:
-        print("Personal AI - Stage 1 project scaffold is ready.")
-        print("The desktop interface is planned for Stage 2 (see docs/TASKS.md).")
-        return 0
+        print("Personal AI - desktop interface is not available in this environment.")
+        print("Install dependencies with: .\\venv\\Scripts\\python.exe -m pip install -r requirements-dev.txt")
+        return 1
 
     return int(run() or 0)
 

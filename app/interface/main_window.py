@@ -1,7 +1,9 @@
 """Main application window: sidebar + top bar + stacked pages.
 
-Stage 2 — desktop UI preview. All data comes from :class:`MockStore`; no AI,
-audio or database code is imported here.
+Stage 3 wires the live engine through :class:`EngineBridge`: chat text and
+Voice mode talk to the Assistant, which owns all AI/audio services. Pages
+never import audio, AI or database code; History/Memory/Activity still use
+in-memory sample data until later stages.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .bridge import EngineBridge
 from .components.brand_mark import brand_icon
 from .components.sidebar import Sidebar
 from .components.top_bar import TopBar
@@ -51,11 +54,15 @@ class MainWindow(QMainWindow):
         self,
         theme: ThemeManager,
         store: MockStore | None = None,
+        bridge: EngineBridge | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        if bridge is None:
+            raise ValueError("MainWindow requires an EngineBridge (see app.core.bootstrap).")
         self._theme = theme
         self._store = store if store is not None else MockStore(self)
+        self._bridge = bridge
         self._current_page = "chat"
         self._fade_anim: QVariantAnimation | None = None
 
@@ -95,7 +102,7 @@ class MainWindow(QMainWindow):
         self._stack = QStackedWidget(root)
         self._stack.setObjectName("PageStack")
         self._pages: dict[str, QWidget] = {
-            "chat": ChatPage(self._theme, self._store, self._stack),
+            "chat": ChatPage(self._theme, self._store, self._bridge, self._stack),
             "voice": VoicePage(self._theme, self._stack),
             "history": HistoryPage(self._theme, self._store, self._stack),
             "memory": MemoryPage(self._theme, self._store, self._stack),
@@ -125,6 +132,22 @@ class MainWindow(QMainWindow):
         history.open_requested.connect(self._open_conversation)
         history.new_conversation_requested.connect(self._new_conversation)
         settings.theme_requested.connect(self._set_theme_mode)
+
+        # Chat page <-> engine
+        chat.history_changed.connect(self._bridge.set_history)
+        self._bridge.user_utterance.connect(chat.on_user_utterance)
+        self._bridge.reply_started.connect(chat.on_reply_started)
+        self._bridge.reply_delta.connect(chat.on_reply_delta)
+        self._bridge.reply_finished.connect(chat.on_reply_finished)
+        self._bridge.error_occurred.connect(chat.on_error_occurred)
+
+        # Voice page <-> engine
+        self._bridge.state_changed.connect(voice.set_state)
+        voice.stop_requested.connect(self._bridge.stop_response)
+        voice.restart_requested.connect(self._bridge.restart_session)
+        voice.mute_changed.connect(self._bridge.set_muted)
+
+        self._bridge.set_history(chat.history())
 
     def _register_shortcuts(self) -> None:
         self._shortcuts: list[QShortcut] = []
@@ -156,10 +179,17 @@ class MainWindow(QMainWindow):
         if key not in self._pages:
             raise ValueError(f"Unknown page: {key!r}")
         page = self._pages[key]
+        previous = self._current_page
         changed = key != self._current_page or self._stack.currentWidget() is not page
         self._current_page = key
         if changed:
             self._stack.setCurrentWidget(page)
+        if changed and key != previous:
+            # The voice session lives only while the Voice mode page is open.
+            if previous == "voice":
+                self._bridge.stop_session()
+            if key == "voice":
+                self._bridge.start_session()
         self._sidebar.set_active(key)
         title, subtitle = PAGE_META[key]
         self._top_bar.set_page(title, subtitle)
@@ -239,7 +269,18 @@ class MainWindow(QMainWindow):
         self._fade_anim = anim
         anim.start()
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        # Stop the worker thread, audio devices and the speech worker process.
+        try:
+            self._bridge.shutdown()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
     # ------------------------------------------------------------- accessors
+    def bridge(self) -> EngineBridge:
+        return self._bridge
+
     def theme_manager(self) -> ThemeManager:
         return self._theme
 
@@ -296,6 +337,15 @@ def run(argv: list[str] | None = None) -> int:
 
     theme = ThemeManager(DEFAULT_THEME, app)
     theme.apply(app)
-    window = MainWindow(theme)
+
+    # Imported lazily so the UI module itself stays free of AI/audio imports.
+    from app.core.bootstrap import create_assistant
+
+    assistant = create_assistant()
+    bridge = EngineBridge(assistant)
+    window = MainWindow(theme, bridge=bridge)
     window.show()
-    return int(app.exec())
+    try:
+        return int(app.exec())
+    finally:
+        bridge.shutdown()

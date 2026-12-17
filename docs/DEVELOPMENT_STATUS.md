@@ -1,138 +1,145 @@
 # Development Status
 
 **Last updated:** 2026-12-17
-**Current stage:** Stage 0 + Stage 1 + Stage 2 **complete** → next: **Stage 3 (Existing voice integration)**
+**Current stage:** Stage 0 + 1 + 2 + 3 **implemented** → next: **Stage 4 (Streaming pipeline)**
+**Pending user input:** `GROQ_API_KEY` in the project `.env` for the live Groq /
+full voice-loop manual test (see `TESTING.md`).
 
 ## Summary
 
-The project at `C:\Users\user\Desktop\AI assistent` now has a working,
-polished **PySide6 desktop UI preview** (Stage 2) on top of the verified Stage 1
-environment. Every page is navigable and interactive using **in-memory mock
-data**: Chat (with a simulated typed-out demo reply), Voice mode (animated
-waveform + all 10 state previews), Chat history (search/rename/delete/open),
-Memory (add/edit/delete + enable toggle), Activity (sample timings/model
-status), and Settings (General, AI, Voice, Performance, Privacy).
+Personal AI now runs a **real (non-streaming) text + voice engine** behind the
+PySide6 desktop UI:
 
-**No AI, speech, audio or database code is connected yet.** Real voice
-integration starts in Stage 3; persistence (SQLite) in Stage 6; persistent
-settings in Stage 7. Everything mock/demo is labelled in the UI ("UI preview ·
-mock data", "Demo data", "Settings preview").
+- **Chat page** sends text through `EngineBridge` → `Assistant` → Groq
+  (`openai/gpt-oss-20b`) and renders replies, errors, Stop and Retry from real
+  engine events. Text turns never speak and never open the microphone.
+- **Voice mode page** starts a live voice session: real microphone capture →
+  Silero VAD → Faster-Whisper `base` (CPU int8, language auto-detect) → Groq →
+  Kokoro `jf_alpha` worker (24 kHz) → speaker playback, with **voice barge-in**
+  (stop playback, capture the complete new utterance) and Stop speaking /
+  Mute microphone / Try again controls. Voice utterances and replies appear in
+  the Chat timeline.
+- Without a key, Voice mode shows a clear ERROR state with “Try again” and the
+  app still works (text send shows the error in a bubble).
+
+Still **mock/sample data**: Chat history, Memory, Activity pages, and the
+conversation store is in-memory (resets on exit). Persistent storage is Stage 6,
+persistent settings + mic sensitivity/device controls Stage 7, wake word
+Stage 5, streaming voice pipeline Stage 4.
 
 ## What exists
 
 | Area | State |
 |---|---|
-| Git repository (`main`) | Stage 1 commit `e956ce8`; Stage 2 commit added on top |
-| `venv/` | Python 3.11.9, 124 packages installed, ~2.25 GB |
-| `main.py` | Launches the desktop UI via `app.interface.main_window.run()` |
-| `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env` (Stage 1) |
-| `app/interface/themes/` | `tokens.py` (dark + light `Palette`), `styles.py` (QSS builder), `manager.py` (`ThemeManager`) |
-| `app/interface/icons.py` | Line SVG icons recolored per theme via `QSvgRenderer` (2x, cached) |
-| `app/interface/mock_data.py` | `MockStore` + 5 conversations (Japanese/English/Nepali), 4 memories |
-| `app/interface/components/` | `Sidebar`, `TopBar`, `BrandMark`, `NavItem`, `StatusPill`, `ToggleSwitch`, `Waveform`, `EmptyState`, `MessageBubble`, `ChatComposer`, `ConfirmDialog`, `TextInputDialog` |
-| `app/interface/pages/` | `ChatPage`, `VoicePage`, `HistoryPage`, `MemoryPage`, `ActivityPage`, `SettingsPage` |
-| `app/interface/main_window.py` | Window shell, navigation, shortcuts, theme sync, page fade, `run()` + `configure_application()` |
-| `app/interface/style_utils.py` | `repolish`, `clear_layout`, `set_chip` helpers |
-| `assets/icons/` | 27 line SVG icons (`currentColor` stroke; static `chevron-down.svg`, `check-white.svg`) |
-| `assets/sounds/` | Still empty (`.gitkeep`) |
-| `tests/unit/` | `test_config.py` (7) + `test_ui_smoke.py` (19) = **26 passing** |
-| Other `app/*` packages | `app/ai`, `app/voice`, `app/storage`, `app/core` (except config) still docstring-only |
+| Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 work (this state) |
+| `main.py` | Launches the desktop app via `app.interface.main_window.run()` |
+| `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env` |
+| `app/core/events.py` | `AssistantState` (10 states), `StateChanged`, `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`, `ErrorOccurred` |
+| `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice turns, barge-in, errors, mute, restart/stop, warmup, shutdown |
+| `app/core/bootstrap.py` | `create_assistant()` wires real `AudioManager`, `SileroVadModel`, `SpeechToText`, `TTSManager`, `GroqProvider` (loads `.env`, ensures data dirs) |
+| `app/ai/prompts.py` | Default Japanese-first short-reply system prompt, `build_messages`, `clean_history` |
+| `app/ai/providers/` | `ChatProvider` ABC + typed `ProviderError`s (`base.py`); `GroqProvider` with env key, `complete()`, error mapping (`groq_provider.py`) |
+| `app/voice/errors.py` | `VoiceError`, `AudioError`, `MicrophoneError`, `PlaybackError`, `SpeechToTextError`, `TTSError`, `TTSCancelled` |
+| `app/voice/microphone.py` | `MicrophoneStream` (16 kHz mono float32, 512-frame blocks, bounded drop-oldest queue), device listing |
+| `app/voice/vad.py` | `VadConfig`, `DetectionSignal`, `SpeechDetector` (threshold 0.5, 0.7 s silence, 0.4 s min speech, 8-chunk pre-roll, reset-safe), `SileroVadModel` |
+| `app/voice/speech_to_text.py` | `SpeechToText` Faster-Whisper singleton (`base`, CPU, int8, beam 1, no VAD filter, no previous-text conditioning), `TranscriptionResult` |
+| `app/voice/text_to_speech.py` | `TTSManager` for persistent worker subprocess: request ids, cooperative cancel, late-file cleanup, crash restart, `shutdown` |
+| `app/voice/tts_worker.py` | Ported Kokoro worker (`KPipeline(lang_code='j')`, `jf_alpha`, speed 1.0, 24 kHz, `split_pattern=r'\n+'`), JSON-line protocol, stdout reserved |
+| `app/voice/audio_manager.py` | `AudioManager` single owner: input open/close/flush/read, `play_file`/`play_audio`, `stop_playback`, `is_playing`, device setters, `close`; `SoundDevicePlayback` |
+| `app/interface/bridge.py` | `EngineBridge(QObject)`: queued signals from events, command forwarding, thread-safe history snapshot |
+| `app/interface/pages/chat_page.py` | Live chat: `send_text`, `regenerate`, streaming-ready reply handlers, error bubbles (display-only), Stop, Retry, voice utterances in timeline |
+| `app/interface/pages/voice_page.py` | Live states only (preview grid removed), Stop speaking (thinking/generating_speech/speaking), Try again (error/offline), Mute (Ctrl+M), Switch to chat |
+| `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
+| `app/interface/components/` | Same components; status texts updated (top bar “Chat & voice live”, sidebar “Local voice · Groq AI” / “v0.1.0 · Stage 3 voice engine”, composer mic tooltip) |
+| `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | Unchanged from Stage 2 (History/Memory/Activity still sample data) |
+| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (25), `test_ui_smoke.py` (30) |
+| `tests/integration/` | `test_ui_engine_integration.py` (3) — real MainWindow + EngineBridge + Assistant worker with fakes |
+| `.env` | Still **not created** in the project; only `.env.example` exists. Live Groq needs the user's key |
 | Original prototypes | Untouched (read-only references) |
-| `.env` | Still intentionally **not** created in the project; live Groq needs it from Stage 3 |
 
-## Stage 2 — what works (UI preview)
+## Stage 3 — what works
 
-- **Themes:** dark (default) + light. Switch from the top-bar icon or
-  Settings → General → Appearance. Tokens follow `docs/DESIGN_SYSTEM.md`; QSS is
-  built from `Palette` via `string.Template`.
-- **Shell:** 244 px sidebar (brand, New conversation, Chat, Voice mode, Chat
-  history, Memory, Activity, Settings, demo-data footer card), 72 px top bar
-  (page title/subtitle, "UI preview · mock data" pill, theme button), stacked
-  pages, default 1180×760 (clamped to screen), minimum 960×640.
-- **Chat:** loads the first mock conversation; empty state for a new
-  conversation; Enter sends / Shift+Enter newline; sending creates a new mock
-  conversation (or appends to the current one) and plays a **simulated**
-  char-by-char demo reply (Japanese, English, Nepali, Japanese). Stop keeps the
-  partial text and offers Retry; Copy copies to the clipboard and briefly shows
-  a check; Retry only appears on the latest assistant bubble. Mic button and
-  "Voice mode" switch to the Voice page.
-- **Voice mode:** state pill, lightweight waveform (44–52 rounded bars, ~30 fps
-  timer **only** while visible and in an animated state), title/description,
-  current language/voice captions, Mute microphone (Ctrl+M or button), Stop
-  speaking (enabled only for Generating speech / Speaking → Interrupted → Idle
-  after 1.6 s), Switch to chat, and a "Preview assistant states" grid covering
-  all 10 states: Idle, Listening, Speech detected, Transcribing, Thinking,
-  Generating speech, Speaking, Interrupted, Error, Offline.
-- **Chat history:** search across titles + message text, message counts,
-  relative timestamps ("Today, 05:01", "Yesterday, …", "Dec 13, …"), Open
-  (loads the conversation in Chat), Rename and Delete (styled dialogs). Empty
-  and "no results" states included.
-- **Memory:** master toggle shared live with Settings → Privacy; when off, a
-  warning banner appears and cards/actions dim and lock. Add / edit (multiline
-  dialog) / delete (confirm dialog) operate on the mock store.
-- **Activity:** 6 sample metric cards (1.65 s first spoken response, 0.86 s STT,
-  0.31 s AI first token, 0.48 s Kokoro first audio, 2.42 s total, 612 MB RAM),
-  model/service status rows (Silero VAD and Faster-Whisper base "Ready" from
-  Stage 1 verification; Kokoro worker "Assigned to Stage 3"; Groq "Needs API key
-  + Stage 3"), Recent errors ("All clear"). All clearly marked demo data.
-- **Settings:** preview banner; sub-navigation with General / AI / Voice /
-  Performance / Privacy. **Live:** Appearance theme combo, Personal memory
-  toggle, "Delete all history" (confirm dialog → clears mock conversations and
-  resets Chat/History empty states). **Placeholders until Stages 3/5/7/8:**
-  startup behaviour, app language, notifications, AI provider/model/style/max
-  tokens, audio devices, input/output language, voice, speed, VAD sensitivity,
-  silence timeout, wake word + phrase (disabled), mute, Whisper model, CPU/RAM
-  readings, timings toggle, debug logging, save conversations, auto-delete.
-- **Shortcuts & focus:** Ctrl+N (new conversation), Ctrl+1…6 (pages), Ctrl+M
-  (mute microphone in Voice mode), Enter/Shift+Enter in the composer. Visible
-  accent focus borders on buttons, inputs, combos and the composer.
+- **Text chat:** Enter/send → user bubble → `ReplyStarted` (hidden placeholder)
+  → `ReplyDelta(full reply)` → `ReplyFinished` → assistant bubble + Retry +
+  history sync to the bridge. Multi-turn history is passed to the provider
+  (system prompt + trimmed history + new user message).
+- **Stop / Retry / errors:** Stop sends `stop_response`; the engine emits
+  `ReplyFinished("", True)` (empty placeholder removed) or keeps partial text.
+  Errors show in a display-only bubble (not included in history) with Retry
+  calling `regenerate(history)`. New conversation / loading another
+  conversation cancels an in-flight reply silently.
+- **Voice mode:** entering the page starts the session; the engine warms VAD →
+  Whisper → Kokoro worker in a background thread, opens the microphone and shows
+  LISTENING. Speech → SPEECH_DETECTED → TRANSCRIBING → THINKING →
+  GENERATING_SPEECH → SPEAKING → LISTENING.
+- **Barge-in:** speech during playback stops playback immediately, shows
+  INTERRUPTED, captures the full new utterance and processes it as the next
+  turn (speaks the new reply, continues listening).
+- **Stop speaking:** works during thinking (cancels the reply), during speech
+  generation (cancels TTS, deletes late WAV) and during playback (stops audio,
+  INTERRUPTED ~0.5 s, LISTENING). Voice session stays alive.
+- **Errors:** provider/STT/TTS errors → ERROR state for 2 s → LISTENING (voice)
+  or IDLE (text). Missing API key or microphone failure → ERROR held (no mic)
+  until “Try again”/restart or leaving the page. Error messages are user-safe
+  typed messages.
+- **Mute:** button or Ctrl+M closes the microphone, state LISTENING with detail
+  “Microphone muted”; unmuting reopens, flushes stale audio and resets
+  VAD/detector.
+- **Shutdown:** leaving Voice mode stops the session and releases the mic
+  (state IDLE); closing the window joins the worker thread, shuts down the
+  Kokoro worker and closes audio.
 
-## Verification (Stage 2, 2026-12-17)
+## Verification (Stage 3, 2026-12-17)
 
-- `.\venv\Scripts\python.exe -m pytest -q` → **26 passed** (~16–19 s), all
-  headless via `QT_QPA_PLATFORM=offscreen` (set inside the test module).
-- `compileall` clean for `app`, `tests`, `main.py`.
-- `main.py` launched headless (offscreen) and stayed alive (window/event loop
-  running), then was stopped.
-- **Real Windows-platform visual review:** an offscreen-only check renders
-  missing-glyph boxes because the offscreen plugin has no system font database
-  on this machine. Screenshots were therefore captured with the real `windows`
-  platform plugin (window shown, grabbed, closed) for every page in dark and
-  light themes, plus both dialogs, empty chat, and a streaming chat state.
-  Japanese (日本語), Nepali (नेपाली) and Latin text all render correctly; layout
-  issues found in the first pass (clipped wrapped labels, narrow bubbles,
-  truncated combos, indented rows, low-contrast danger button) were fixed and
-  re-checked.
-- Measured in a fresh process: window construction ~0.3 s; full theme switch
-  ~0.7 s (whole-app QSS re-polish + icon refresh, one-off). Idle UI runs no
-  animation timers (verified by test); waveform timer stops when its page is
-  hidden or the state is static.
+- `.\venv\Scripts\python.exe -m pytest -q` → **95 passed** (92 unit + 3
+  integration), headless `QT_QPA_PLATFORM=offscreen`; details in `TESTING.md`.
+- **Real-engine/device smoke (manual scripts):**
+  - Silero loaded (8.9 s fresh process incl. torch import); silence P 0.011–0.027.
+  - Kokoro worker via `TTSManager`: 「こんにちは、今日はいい天気ですね。」 →
+    3.05 s of 24 kHz audio; first request 36.9 s incl. one-time pipeline load
+    (26–43 s across runs), follow-up 2.65 s audio in 4.0 s; clean shutdown.
+  - Whisper: Kokoro WAVs transcribed as 「こんにちは、今日はいい天気ですね。」
+    (`ja`, p=0.99, 3.7 s) and 「私はイエアシスタントです。」 (`ja`, p=0.99) —
+    real TTS→STT round trip works.
+  - Real microphone: default device opened in 0.53 s, 40 chunks read, quiet-room
+    RMS 0.0012; real playback: 1.80 s WAV played in 2.08 s.
+  - Real bootstrap + UI offscreen with no `.env`: Voice mode ERROR detail =
+    exact missing-key message, mic not opened, “Try again” visible; back to chat
+    → IDLE; text send → error bubble, history clean; close → worker/TTS stopped.
+  - `main.py` launched offscreen and stayed alive 6 s.
+- **Not yet verified (blocked on user key):** live Groq call, full live voice
+  loop in the GUI, human barge-in on speakers vs headphones (echo/noise notes
+  recorded in `TESTING.md`).
 
 ## Known issues / limitations
 
-- **Preview only:** all history/memory data and replies are in-memory mocks and
-  reset on exit; nothing is saved yet (Stage 6/7).
-- **Settings placeholders:** most settings controls do not change behaviour yet
-  and say so in the preview banner/captions.
-- **Theme switch cost:** ~0.7 s while the stylesheet is re-applied to the whole
-  window. Acceptable for an occasional action; can be optimized later if needed.
-- **Offscreen tests & fonts:** Qt's `offscreen` plugin has no system fonts here,
-  so automated tests must not assert pixels; visual checks need the `windows`
-  platform. Tests only assert state/geometry-independent behaviour.
-- **Console encoding:** printing Japanese to a default cp1252 PowerShell console
-  raises `UnicodeEncodeError`. Set `$env:PYTHONIOENCODING='utf-8'` for CLI checks.
-- **pip GitHub redirect:** `en_core_web_sm` is already installed in `venv/`; see
-  `DEPENDENCY_MIGRATION.md` if recreating the environment.
-- **Torch CPU threads:** quick check showed 1 thread in a fresh process; revisit
-  in Stage 4/8 tuning.
-- **No echo cancellation claimed.** Barge-in must be tested on real speakers and
-  headphones in Stage 3.
-- `venv/` is ~2.25 GB; disk is tight-ish. Folder name contains a space — always
-  quote paths.
+- **Live Groq untested:** no `GROQ_API_KEY` in project `.env` yet; Groq provider
+  is verified only with a fake client. Live voice loop/echo behaviour awaits it.
+- **Non-streaming voice (by design for Stage 3):** one full Groq reply, then
+  one Kokoro synthesis of the whole reply. First spoken reply can take tens of
+  seconds on cold start (Kokoro pipeline load 26–43 s; VAD+Whisper warmup too).
+  Stage 4 adds sentence-level streaming.
+- **No echo cancellation:** on open speakers the assistant's own voice may
+  trigger barge-in; headphones are the supported default. Needs the manual test
+  and possibly tuning in Stage 7/8.
+- **Stop during provider call** drops the reply when it arrives; the Groq HTTP
+  request itself is not aborted (no streaming yet).
+- **Voice history language:** Whisper auto-detects language; the system prompt
+  asks for short Japanese-default replies (unchanged from prototype).
+- **Chat/history/memory still in-memory:** conversations reset on exit; History,
+  Memory, Activity pages still show Stage 2 sample data. Settings controls other
+  than theme/memory toggle/delete history remain placeholders (Stage 7).
+- **Theme switch cost** ~0.7 s (whole-app QSS re-polish), unchanged.
+- **Offscreen Qt** has no system fonts here — visual checks need `windows`
+  platform; UI tests assert state only.
+- **PowerShell piping gotcha:** Japanese piped into `python -` is mangled to
+  `?` unless `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`.
+- `venv/` is ~2.25 GB; folder name contains a space — quote paths.
 
 ## What is NOT started
 
-Stage 3 voice integration (mic/VAD/STT/Groq/Kokoro/AudioManager/orchestrator),
-Stage 4 streaming pipeline, Stage 5 wake word, Stage 6 SQLite memory/history,
-Stage 7 persistent settings, Stage 8 optimization/stability hardening, Stage 9
-web-readiness/API boundary docs.
+Stage 4 streaming pipeline (Groq streaming + sentence buffer + sentence queue +
+ordered playback + cancellation at every stage + timing instrumentation),
+Stage 5 wake word, Stage 6 SQLite memory/history, Stage 7 persistent settings
+(incl. devices, voice, speed, VAD sensitivity), Stage 8 optimization/stability
+hardening, Stage 9 web-readiness/API boundary docs.

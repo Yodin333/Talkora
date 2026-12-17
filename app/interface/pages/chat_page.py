@@ -1,8 +1,9 @@
-"""Chat page: message timeline + composer with an interactive demo reply.
+"""Chat page: message timeline + composer wired to the live engine.
 
-UI preview (Stage 2): messages use in-memory mock data, and sending a message
-produces a simulated (typed-out) demo reply so Stop / Copy / Retry can be
-exercised. Real Groq streaming and Kokoro speech arrive in Stages 3–4.
+Text messages go through ``EngineBridge.send_text``; voice utterances and
+replies arrive as bridge events, so text and voice conversations share one
+timeline. The page never calls AI, audio or storage services directly.
+Conversations still live in the in-memory :class:`MockStore` until Stage 6.
 """
 
 from __future__ import annotations
@@ -17,18 +18,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..bridge import EngineBridge
 from ..components.chat_composer import ChatComposer
 from ..components.empty_state import EmptyState
 from ..components.message_bubble import MessageBubble
 from ..mock_data import MockConversation, MockMessage, MockStore, format_clock
 from ..themes.manager import ThemeManager
-
-_DEMO_REPLIES: tuple[str, ...] = (
-    "これはUIプレビュー用のデモ応答です。実際のAI応答はステージ3でGroqに接続され、文ごとにKokoroで音声生成されます。コピーや停止、再試行のボタンも試してみてください。",
-    "This is a demo response from the interface preview. Once connected in Stage 3, replies stream from Groq and are spoken sentence by sentence with Kokoro. Try Stop, Copy or Retry on this message.",
-    "いい質問ですね！今はまだモックデータですが、会話の見た目と操作感を確認できます。チャット履歴、メモリー、設定ページもぜひ見てみてください。",
-    "नमस्ते! यो UI पूर्वावलोकनको डेमो प्रतिक्रिया हो। स्टेज ३ मा वास्तविक एआई जडान हुनेछ र प्रतिक्रिया नेपालीमा पनि सुन्न सकिनेछ।",
-)
 
 _TITLE_LIMIT = 34
 
@@ -42,35 +37,30 @@ def _short_title(text: str) -> str:
 
 class ChatPage(QWidget):
     voice_mode_requested = Signal()
+    history_changed = Signal(list)
 
-    def __init__(self, theme: ThemeManager, store: MockStore, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        theme: ThemeManager,
+        store: MockStore,
+        bridge: EngineBridge,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._theme = theme
         self._store = store
+        self._bridge = bridge
 
         self._entries: list[tuple[MockMessage, MessageBubble]] = []
         self._conversation_id: str | None = None
         self._busy = False
-        self._turn = 0
-        self._reply_index = 0
 
+        # In-flight assistant reply (placeholder created on ReplyStarted).
         self._stream_bubble: MessageBubble | None = None
         self._stream_message: MockMessage | None = None
-        self._stream_text = ""
-        self._stream_position = 0
-        self._delay_turn = 0
-
-        self._typing_timer = QTimer(self)
-        self._typing_timer.setInterval(22)
-        self._typing_timer.timeout.connect(self._typing_tick)
-
-        self._delay_timer = QTimer(self)
-        self._delay_timer.setSingleShot(True)
-        self._delay_timer.setInterval(420)
-        self._delay_timer.timeout.connect(self._begin_stream)
+        self._stream_error_text = ""
 
         self._build_ui()
-
         self._store.conversations_changed.connect(self._on_store_changed)
 
         if self._store.conversations:
@@ -109,8 +99,8 @@ class ChatPage(QWidget):
             self._theme,
             "sparkles",
             "How can I help you today?",
-            "Ask anything in Japanese, English or Nepali. Live voice and AI arrive in Stage 3 — "
-            "for now this is an interactive UI preview with demo replies.",
+            "Ask anything in Japanese, English or Nepali. Type a message below, "
+            "or open Voice mode to talk hands-free.",
             parent=column,
         )
         self._empty_wrap = QWidget(column)
@@ -143,6 +133,17 @@ class ChatPage(QWidget):
     def composer(self) -> ChatComposer:
         return self._composer
 
+    def history(self) -> list[dict[str, str]]:
+        """Conversation history in provider format (visible, non-empty turns only)."""
+        result: list[dict[str, str]] = []
+        for message, _bubble in self._entries:
+            if message.role not in ("user", "assistant"):
+                continue
+            if not message.content.strip():
+                continue
+            result.append({"role": message.role, "content": message.content})
+        return result
+
     def new_conversation(self) -> None:
         """Start a fresh, unsaved conversation (empty state)."""
         self._cancel_generation_silently()
@@ -151,6 +152,7 @@ class ChatPage(QWidget):
         self._empty_wrap.setVisible(True)
         self._composer.clear()
         self._composer.focus_input()
+        self._emit_history()
         QTimer.singleShot(0, self._scroll_to_top)
 
     def load_conversation(self, conversation_id: str) -> None:
@@ -172,41 +174,117 @@ class ChatPage(QWidget):
 
         self._empty_wrap.setVisible(not conversation.messages)
         self._composer.clear()
+        self._emit_history()
         QTimer.singleShot(0, self._scroll_to_bottom)
 
     def stop_generation(self) -> None:
-        """Stop the simulated streaming reply and keep the partial text."""
+        """Ask the engine to cancel the in-flight reply; ReplyFinished clears the busy state."""
         if not self._busy:
             return
-        self._turn += 1
-        self._typing_timer.stop()
-        self._delay_timer.stop()
+        self._bridge.stop_response()
 
+    # ---------------------------------------------------- engine -> UI events
+    def on_user_utterance(self, text: str, language: str = "", source: str = "voice") -> None:  # noqa: ARG002
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        conversation = self._current_conversation()
+        if conversation is None:
+            conversation = self._store.create_conversation(_short_title(cleaned))
+            self._conversation_id = conversation.id
+        for _message, bubble in self._entries:
+            bubble.set_retry_visible(False)
+        user_message = MockMessage("user", cleaned, datetime.now())
+        conversation.messages.append(user_message)
+        conversation.updated_at = user_message.timestamp
+        self._insert_bubble(user_message)
+        self._store.notify_conversations_changed()
+        self._emit_history()
+        self._scroll_to_bottom()
+
+    def on_reply_started(self) -> None:
+        if self._stream_message is not None:
+            return
+        conversation = self._current_conversation()
+        if conversation is None:
+            conversation = self._store.create_conversation("New conversation")
+            self._conversation_id = conversation.id
+        for _message, bubble in self._entries:
+            bubble.set_retry_visible(False)
+        message = MockMessage("assistant", "", datetime.now())
+        conversation.messages.append(message)
+        conversation.updated_at = message.timestamp
+        bubble = self._insert_bubble(message, show_retry=False)
+        bubble.setVisible(False)
+        self._stream_message = message
+        self._stream_bubble = bubble
+        self._stream_error_text = ""
+        self._set_busy(True)
+        self._store.notify_conversations_changed()
+        self._scroll_to_bottom()
+
+    def on_reply_delta(self, text: str) -> None:
+        if self._stream_message is None or self._stream_bubble is None:
+            return
+        self._stream_message.content = text
+        self._stream_bubble.set_content(text)
+        self._stream_bubble.setVisible(True)
+        self._scroll_to_bottom()
+
+    def on_reply_finished(self, text: str, cancelled: bool = False) -> None:  # noqa: ARG002
         bubble = self._stream_bubble
         message = self._stream_message
-        if bubble is not None and message is not None:
-            partial = bubble.content()
-            if partial.strip():
-                bubble.set_retry_visible(True)
-                conversation = self._current_conversation()
-                if conversation is not None:
-                    conversation.updated_at = datetime.now()
-                    self._store.notify_conversations_changed()
-            else:
-                self._remove_entry(bubble)
-                conversation = self._current_conversation()
-                if conversation is not None and conversation.messages and conversation.messages[-1] is message:
-                    conversation.messages.pop()
-
+        error_text = self._stream_error_text
         self._stream_bubble = None
         self._stream_message = None
+        self._stream_error_text = ""
+        if bubble is None or message is None:
+            self._set_busy(False)
+            return
+
+        final_text = (text or "").strip()
+        if final_text:
+            message.content = final_text
+            bubble.set_content(final_text)
+            bubble.setVisible(True)
+            bubble.set_retry_visible(True)
+            conversation = self._current_conversation()
+            if conversation is not None:
+                conversation.updated_at = datetime.now()
+                self._store.notify_conversations_changed()
+            self._emit_history()
+        elif error_text:
+            # Keep the error message visible, but never send it back as assistant history.
+            message.content = ""
+            bubble.set_content(error_text)
+            bubble.setVisible(True)
+            bubble.set_retry_visible(True)
+        else:
+            self._remove_entry(bubble)
+            conversation = self._current_conversation()
+            if conversation is not None and conversation.messages and conversation.messages[-1] is message:
+                conversation.messages.pop()
         self._set_busy(False)
+        self._scroll_to_bottom()
+
+    def on_error_occurred(self, message: str) -> None:
+        if self._stream_message is None or self._stream_bubble is None:
+            # No pending reply bubble (e.g. voice session error shown on the Voice page).
+            return
+        self._stream_error_text = (message or "").strip() or "Something went wrong."
+        self._stream_message.content = ""
+        self._stream_bubble.set_content(self._stream_error_text)
+        self._stream_bubble.setVisible(True)
+        self._scroll_to_bottom()
 
     # -------------------------------------------------------------- internals
     def _current_conversation(self) -> MockConversation | None:
         if self._conversation_id is None:
             return None
         return self._store.get_conversation(self._conversation_id)
+
+    def _emit_history(self) -> None:
+        self.history_changed.emit(self.history())
 
     def _insert_bubble(self, message: MockMessage, show_retry: bool = False) -> MessageBubble:
         bubble = MessageBubble(
@@ -244,18 +322,17 @@ class ChatPage(QWidget):
         self._composer.set_busy(busy)
 
     def _cancel_generation_silently(self) -> None:
-        self._turn += 1
-        self._typing_timer.stop()
-        self._delay_timer.stop()
+        if self._busy:
+            self._bridge.stop_response()
         self._stream_bubble = None
         self._stream_message = None
-        self._stream_text = ""
-        self._stream_position = 0
+        self._stream_error_text = ""
         self._set_busy(False)
 
     def _on_send_requested(self, text: str) -> None:
         if self._busy:
             return
+        history_before = self.history()
         conversation = self._current_conversation()
         if conversation is None:
             conversation = self._store.create_conversation(_short_title(text))
@@ -267,70 +344,10 @@ class ChatPage(QWidget):
         self._insert_bubble(user_message)
         self._composer.clear()
         self._store.notify_conversations_changed()
+        self._emit_history()
         self._scroll_to_bottom()
-        self._start_demo_reply()
-
-    def _start_demo_reply(self) -> None:
-        self._turn += 1
-        self._delay_turn = self._turn
         self._set_busy(True)
-        self._delay_timer.start()
-
-    def _begin_stream(self) -> None:
-        if not self._busy or self._delay_turn != self._turn:
-            return
-        conversation = self._current_conversation()
-        if conversation is None:
-            self._set_busy(False)
-            return
-
-        text = _DEMO_REPLIES[self._reply_index % len(_DEMO_REPLIES)]
-        self._reply_index += 1
-
-        for _message, bubble in self._entries:
-            bubble.set_retry_visible(False)
-
-        assistant_message = MockMessage("assistant", "", datetime.now())
-        conversation.messages.append(assistant_message)
-        bubble = self._insert_bubble(assistant_message, show_retry=False)
-
-        self._stream_bubble = bubble
-        self._stream_message = assistant_message
-        self._stream_text = text
-        self._stream_position = 0
-        self._typing_timer.start()
-        self._scroll_to_bottom()
-
-    def _typing_tick(self) -> None:
-        if not self._busy or self._stream_bubble is None or self._stream_message is None:
-            self._typing_timer.stop()
-            return
-        step = 2 + (self._stream_position % 3)
-        end = min(len(self._stream_text), self._stream_position + step)
-        self._stream_position = end
-        partial = self._stream_text[:end]
-        self._stream_bubble.set_content(partial)
-        self._stream_message.content = partial
-        self._scroll_to_bottom()
-        if end >= len(self._stream_text):
-            self._finish_generation()
-
-    def _finish_generation(self) -> None:
-        self._typing_timer.stop()
-        bubble = self._stream_bubble
-        message = self._stream_message
-        if bubble is not None and message is not None:
-            message.content = self._stream_text
-            bubble.set_content(self._stream_text)
-            bubble.set_retry_visible(True)
-            conversation = self._current_conversation()
-            if conversation is not None:
-                conversation.updated_at = datetime.now()
-                self._store.notify_conversations_changed()
-        self._stream_bubble = None
-        self._stream_message = None
-        self._set_busy(False)
-        self._scroll_to_bottom()
+        self._bridge.send_text(text, history_before)
 
     def _on_retry(self, bubble: MessageBubble) -> None:
         if self._busy:
@@ -345,8 +362,15 @@ class ChatPage(QWidget):
             return
         if conversation.messages and conversation.messages[-1] is message:
             conversation.messages.pop()
+        elif message in conversation.messages:
+            conversation.messages.remove(message)
         self._remove_entry(widget)
-        self._start_demo_reply()
+        conversation.updated_at = datetime.now()
+        self._store.notify_conversations_changed()
+        history_before = self.history()
+        self._emit_history()
+        self._set_busy(True)
+        self._bridge.regenerate(history_before)
 
     def _on_store_changed(self) -> None:
         if self._conversation_id is not None and self._store.get_conversation(self._conversation_id) is None:

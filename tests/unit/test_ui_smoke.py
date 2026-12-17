@@ -1,7 +1,9 @@
-"""Smoke tests for the Stage 2 desktop UI preview.
+"""Smoke + integration tests for the Stage 3 desktop UI wired to a fake engine.
 
 Run headless with the Qt "offscreen" platform. No pytest-qt dependency: we drive
-Qt directly with QApplication.processEvents() and small wait loops.
+Qt directly with QApplication.processEvents() and small wait loops. The tests
+never open real audio, AI or TTS resources: a ``FakeAssistant`` is injected
+through the real ``EngineBridge``.
 """
 
 from __future__ import annotations
@@ -13,12 +15,80 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from app.core.events import (
+    AssistantState,
+    ErrorOccurred,
+    ReplyDelta,
+    ReplyFinished,
+    ReplyStarted,
+    StateChanged,
+    UserUtterance,
+)
+from app.interface.bridge import EngineBridge
 from app.interface.components.confirm_dialog import ConfirmDialog
 from app.interface.components.waveform import STATE_ORDER, VOICE_STATES
 from app.interface.main_window import PAGE_KEYS, PAGE_META, MainWindow, configure_application
 from app.interface.themes.manager import ThemeManager
+
+STOP_ENABLED = ("thinking", "generating_speech", "speaking")
+RETRY_VISIBLE = ("error", "offline")
+
+
+class FakeAssistant:
+    """Implements the Assistant API the bridge/UI uses; events are emitted manually."""
+
+    def __init__(self) -> None:
+        self.listeners: list = []
+        self.calls: list[tuple] = []
+        self.history_provider = None
+        self.shutdown_count = 0
+
+    # listener/history API
+    def add_listener(self, listener) -> None:
+        self.listeners.append(listener)
+
+    def remove_listener(self, listener) -> None:
+        if listener in self.listeners:
+            self.listeners.remove(listener)
+
+    def set_history_provider(self, provider) -> None:
+        self.history_provider = provider
+
+    # commands
+    def start_session(self) -> None:
+        self.calls.append(("start_session",))
+
+    def stop_session(self) -> None:
+        self.calls.append(("stop_session",))
+
+    def restart_session(self) -> None:
+        self.calls.append(("restart_session",))
+
+    def send_text(self, text, history=None) -> None:
+        self.calls.append(("send_text", text, [dict(item) for item in (history or [])]))
+
+    def regenerate(self, history=None) -> None:
+        self.calls.append(("regenerate", [dict(item) for item in (history or [])]))
+
+    def stop_response(self) -> None:
+        self.calls.append(("stop_response",))
+
+    def set_muted(self, muted) -> None:
+        self.calls.append(("set_muted", bool(muted)))
+
+    def shutdown(self) -> None:
+        self.shutdown_count += 1
+        self.calls.append(("shutdown",))
+
+    # test helpers
+    def emit(self, event) -> None:
+        for listener in list(self.listeners):
+            listener(event)
+
+    def named(self, name: str) -> list[tuple]:
+        return [call for call in self.calls if call[0] == name]
 
 
 @pytest.fixture(scope="session")
@@ -31,10 +101,16 @@ def qt_app():
 
 
 @pytest.fixture()
-def window(qt_app):
+def fake_assistant():
+    return FakeAssistant()
+
+
+@pytest.fixture()
+def window(qt_app, fake_assistant):
     theme = ThemeManager("dark", qt_app)
     theme.apply(qt_app)
-    win = MainWindow(theme)
+    bridge = EngineBridge(fake_assistant)
+    win = MainWindow(theme, bridge=bridge)
     win.show()
     qt_app.processEvents()
     yield win
@@ -90,6 +166,39 @@ def test_shortcuts_registered(window):
     assert "Ctrl+N" in sequences
     for index in range(1, len(PAGE_KEYS) + 1):
         assert f"Ctrl+{index}" in sequences
+
+
+def test_live_status_labels_replace_preview_text(window, qt_app):
+    assert window.top_bar()._status.text() == "Chat & voice live"
+    sidebar_text = " ".join(label.text() for label in window.sidebar().findChildren(QLabel))
+    assert "UI preview" not in sidebar_text
+    assert "demo data" not in sidebar_text.lower()
+    assert "Local voice" in sidebar_text
+    chat_text = " ".join(label.text() for label in window.chat_page().findChildren(QLabel))
+    assert "Stage 3" not in " ".join(
+        label.text() for label in window.chat_page()._empty.findChildren(QLabel)
+    )
+    assert "Voice mode" in " ".join(
+        label.text() for label in window.chat_page()._empty.findChildren(QLabel)
+    )
+    assert "Stage 3" not in window.chat_page().composer()._mic_btn.toolTip()
+    assert chat_text is not None
+
+
+def test_closing_window_shuts_down_engine(qt_app):
+    fake = FakeAssistant()
+    bridge = EngineBridge(fake)
+    theme = ThemeManager("dark", qt_app)
+    win = MainWindow(theme, bridge=bridge)
+    win.show()
+    qt_app.processEvents()
+    win.close()
+    qt_app.processEvents()
+    assert fake.shutdown_count == 1
+    assert ("shutdown",) in fake.calls
+    win.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qt_app.processEvents()
 
 
 # --------------------------------------------------------------------- themes
@@ -175,7 +284,7 @@ def test_repeated_animated_page_switches(window, qt_app):
 
 
 # ----------------------------------------------------------------------- chat
-def test_chat_initial_mock_conversation(window, qt_app):
+def test_chat_initial_mock_conversation_and_history_sync(window, qt_app):
     chat = window.chat_page()
     assert len(chat._entries) == 6
     roles = [message.role for message, _bubble in chat._entries]
@@ -192,9 +301,12 @@ def test_chat_initial_mock_conversation(window, qt_app):
     # Retry is only offered on the latest assistant message.
     retry_buttons = buttons_with_icon(chat, "retry")
     assert sum(1 for button in retry_buttons if button.isVisible()) == 1
+    # History was pushed into the bridge for voice turns / engine requests.
+    assert window.bridge().snapshot_history() == chat.history()
+    assert len(chat.history()) == 6
 
 
-def test_chat_send_demo_reply_copy_and_retry(window, qt_app):
+def test_chat_send_reply_copy_and_retry(window, qt_app, fake_assistant):
     chat = window.chat_page()
     composer = chat.composer()
 
@@ -202,24 +314,52 @@ def test_chat_send_demo_reply_copy_and_retry(window, qt_app):
     qt_app.processEvents()
     assert chat._conversation_id is None
     assert chat._empty_wrap.isVisible()
+    assert window.bridge().snapshot_history() == []
 
     composer._input.setPlainText("こんにちは、調子はどうですか？")
     assert composer.send_button().isEnabled()
     composer.send_button().click()
     qt_app.processEvents()
 
+    # User bubble is added optimistically; prior history (without the new message) is sent.
+    assert fake_assistant.named("send_text")[-1] == ("send_text", "こんにちは、調子はどうですか？", [])
     assert len(window.store().conversations) == 6
     assert window.store().conversations[0].title == "こんにちは、調子はどうですか？"
     assert composer.is_busy()
     assert composer.start_stop_button().isVisible()
+    assert not composer.send_button().isVisible()
+    assert len(chat._entries) == 1
+    assert window.bridge().snapshot_history() == [{"role": "user", "content": "こんにちは、調子はどうですか？"}]
 
-    # Wait for the simulated stream to finish.
-    assert wait_until(lambda: not composer.is_busy(), 12000)
+    # ReplyStarted creates a hidden placeholder bubble.
+    fake_assistant.emit(ReplyStarted())
+    qt_app.processEvents()
     assert len(chat._entries) == 2
+    placeholder = chat._entries[-1][1]
+    assert placeholder.isHidden()
+    assert composer.is_busy()
+
+    # ReplyDelta makes it visible (Stage 3 sends the full reply in one delta).
+    fake_assistant.emit(ReplyDelta("こんにちは！元気ですよ。"))
+    qt_app.processEvents()
+    assert not placeholder.isHidden()
+    assert placeholder._text.text() == "こんにちは！元気ですよ。"
+
+    # ReplyFinished finalizes the bubble and clears the busy state.
+    fake_assistant.emit(ReplyFinished("こんにちは！元気ですよ。", False))
+    qt_app.processEvents()
+    assert not composer.is_busy()
+    assert composer.send_button().isVisible()
     assistant_message, assistant_bubble = chat._entries[-1]
     assert assistant_message.role == "assistant"
-    assert assistant_message.content
+    assert assistant_message.content == "こんにちは！元気ですよ。"
     assert assistant_bubble._text.text() == assistant_message.content
+    retry_btn = buttons_with_icon(assistant_bubble, "retry")[0]
+    assert retry_btn.isVisible()
+    assert window.bridge().snapshot_history() == [
+        {"role": "user", "content": "こんにちは、調子はどうですか？"},
+        {"role": "assistant", "content": "こんにちは！元気ですよ。"},
+    ]
 
     # Copy the assistant reply to the clipboard.
     copy_btn = buttons_with_icon(assistant_bubble, "copy")[0]
@@ -227,18 +367,40 @@ def test_chat_send_demo_reply_copy_and_retry(window, qt_app):
     qt_app.processEvents()
     assert QApplication.clipboard().text() == assistant_message.content
 
-    # Retry removes the last assistant bubble and streams a new reply.
-    retry_btn = buttons_with_icon(assistant_bubble, "retry")[0]
+    # Retry removes the last assistant bubble and asks the engine to regenerate.
     retry_btn.click()
     qt_app.processEvents()
     assert composer.is_busy()
     assert len(chat._entries) == 1
-    assert wait_until(lambda: not composer.is_busy(), 12000)
+    assert fake_assistant.named("regenerate")[-1] == (
+        "regenerate",
+        [{"role": "user", "content": "こんにちは、調子はどうですか？"}],
+    )
+    fake_assistant.emit(ReplyStarted())
+    fake_assistant.emit(ReplyDelta("やり直しの返事です。"))
+    fake_assistant.emit(ReplyFinished("やり直しの返事です。", False))
+    qt_app.processEvents()
+    assert not composer.is_busy()
     assert len(chat._entries) == 2
-    assert chat._entries[-1][0].role == "assistant"
+    assert chat._entries[-1][0].content == "やり直しの返事です。"
 
 
-def test_chat_stop_keeps_partial_reply(window, qt_app):
+def test_chat_text_turn_passes_existing_history(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    composer = chat.composer()
+    history_before = chat.history()
+    assert len(history_before) == 6
+
+    composer._input.setPlainText("追加の質問です")
+    composer.send_button().click()
+    qt_app.processEvents()
+
+    assert fake_assistant.named("send_text")[-1] == ("send_text", "追加の質問です", history_before)
+    assert len(window.bridge().snapshot_history()) == 7
+    assert window.bridge().snapshot_history()[-1] == {"role": "user", "content": "追加の質問です"}
+
+
+def test_chat_stop_requests_cancel_and_removes_empty_placeholder(window, qt_app, fake_assistant):
     chat = window.chat_page()
     composer = chat.composer()
 
@@ -249,86 +411,299 @@ def test_chat_stop_keeps_partial_reply(window, qt_app):
     qt_app.processEvents()
     assert composer.is_busy()
 
-    # Wait until streaming has started and produced some text.
-    assert wait_until(lambda: len(chat._entries) == 2 and bool(chat._entries[-1][0].content), 5000)
+    fake_assistant.emit(ReplyStarted())
+    qt_app.processEvents()
+    assert len(chat._entries) == 2
+    assert chat._entries[-1][1].isHidden()
+
     composer.start_stop_button().click()
+    qt_app.processEvents()
+    assert fake_assistant.named("stop_response") == [("stop_response",)]
+    # Still busy until the engine confirms the cancellation.
+    assert composer.is_busy()
+
+    fake_assistant.emit(ReplyFinished("", True))
+    qt_app.processEvents()
+    assert not composer.is_busy()
+    assert composer.send_button().isVisible()
+    # The empty placeholder was removed; the user message stays.
+    assert len(chat._entries) == 1
+    assert chat.history() == [{"role": "user", "content": "Stop this reply early please"}]
+    assert window.bridge().snapshot_history() == chat.history()
+
+
+def test_chat_cancelled_partial_reply_is_kept(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    qt_app.processEvents()
+    composer._input.setPlainText("partial please")
+    composer.send_button().click()
+    qt_app.processEvents()
+
+    fake_assistant.emit(ReplyStarted())
+    fake_assistant.emit(ReplyDelta("途中までの返事"))
+    fake_assistant.emit(ReplyFinished("途中までの返事", True))
     qt_app.processEvents()
 
     assert not composer.is_busy()
-    assert composer.send_button().isVisible()
-    partial = chat._entries[-1][0].content
-    assert partial and len(partial) < len(chat._stream_text or partial) + 1
-    # Nothing new arrives after stopping.
-    assert not wait_until(lambda: len(chat._entries[-1][0].content) > len(partial), 500)
+    assert len(chat._entries) == 2
+    message, bubble = chat._entries[-1]
+    assert message.content == "途中までの返事"
+    assert bubble._text.text() == "途中までの返事"
+    assert not bubble.isHidden()
+    assert chat.history()[-1] == {"role": "assistant", "content": "途中までの返事"}
 
 
-def test_chat_voice_mode_button_opens_voice_page(window, qt_app):
-    window.chat_page().composer()._voice_btn.click()
+def test_chat_error_bubble_is_shown_but_not_sent_as_history(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
     qt_app.processEvents()
-    assert window.current_page_key() == "voice"
+    composer._input.setPlainText("エラーになる質問")
+    composer.send_button().click()
+    qt_app.processEvents()
+
+    fake_assistant.emit(ReplyStarted())
+    qt_app.processEvents()
+    message_text = "Groq rate limit reached. Wait a moment and try again."
+    fake_assistant.emit(ErrorOccurred(message_text))
+    fake_assistant.emit(ReplyFinished("", True))
+    qt_app.processEvents()
+
+    assert not composer.is_busy()
+    assert len(chat._entries) == 2
+    message, bubble = chat._entries[-1]
+    assert not bubble.isHidden()
+    assert bubble._text.text() == message_text
+    # The error text is display-only: provider history stays clean.
+    assert message.content == ""
+    assert chat.history() == [{"role": "user", "content": "エラーになる質問"}]
+    assert window.bridge().snapshot_history() == chat.history()
+    # Retry is offered on the error bubble and re-sends the user message.
+    retry_btn = buttons_with_icon(bubble, "retry")[0]
+    assert retry_btn.isVisible()
+    retry_btn.click()
+    qt_app.processEvents()
+    assert len(chat._entries) == 1
+    assert fake_assistant.named("regenerate")[-1] == (
+        "regenerate",
+        [{"role": "user", "content": "エラーになる質問"}],
+    )
+    assert composer.is_busy()
+
+
+def test_chat_error_without_pending_reply_is_ignored(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    entries_before = len(chat._entries)
+    fake_assistant.emit(ErrorOccurred("Groq API key is missing. Add GROQ_API_KEY to the .env file and restart Personal AI."))
+    qt_app.processEvents()
+    assert len(chat._entries) == entries_before
+    assert not chat.composer().is_busy()
+
+
+def test_chat_new_conversation_cancels_pending_reply(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    qt_app.processEvents()
+    composer._input.setPlainText("pending")
+    composer.send_button().click()
+    fake_assistant.emit(ReplyStarted())
+    qt_app.processEvents()
+    assert composer.is_busy()
+
+    window.sidebar().new_conversation_requested.emit()
+    qt_app.processEvents()
+    assert fake_assistant.named("stop_response") == [("stop_response",)]
+    assert not composer.is_busy()
+    assert chat._entries == []
+    assert chat._empty_wrap.isVisible()
+    assert window.bridge().snapshot_history() == []
+
+    # A late finish for the cancelled reply must not leak into the new conversation.
+    fake_assistant.emit(ReplyFinished("late", False))
+    qt_app.processEvents()
+    assert chat._entries == []
+    assert not composer.is_busy()
+
+
+def test_chat_voice_utterance_and_reply_share_timeline(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    chat.new_conversation()
+    qt_app.processEvents()
+
+    window.show_page("voice", animate=False)
+    qt_app.processEvents()
+    assert fake_assistant.named("start_session") == [("start_session",)]
+
+    # Simulates events coming from the engine while the Voice page is open.
+    fake_assistant.emit(UserUtterance("こんにちは", "ja", "voice"))
+    qt_app.processEvents()
+    assert chat._conversation_id is not None
+    assert chat._conversation_id != "conv-1"
+    assert len(chat._entries) == 1
+    assert chat._entries[0][0].role == "user"
+    assert window.bridge().snapshot_history() == [{"role": "user", "content": "こんにちは"}]
+
+    fake_assistant.emit(ReplyStarted())
+    fake_assistant.emit(ReplyDelta("やあ、元気だよ。"))
+    fake_assistant.emit(ReplyFinished("やあ、元気だよ。", False))
+    qt_app.processEvents()
+    assert len(chat._entries) == 2
+    assert chat._entries[-1][1]._text.text() == "やあ、元気だよ。"
+    assert chat._entries[-1][1].isHidden() is False
+    assert window.bridge().snapshot_history() == [
+        {"role": "user", "content": "こんにちは"},
+        {"role": "assistant", "content": "やあ、元気だよ。"},
+    ]
+    assert not chat.composer().is_busy()
+
     window.voice_page()._chat_btn.click()
     qt_app.processEvents()
     assert window.current_page_key() == "chat"
+    assert fake_assistant.named("stop_session") == [("stop_session",)]
+    assert len(chat._entries) == 2
+
+
+def test_chat_voice_mode_button_opens_voice_page(window, qt_app, fake_assistant):
+    window.chat_page().composer()._voice_btn.click()
+    qt_app.processEvents()
+    assert window.current_page_key() == "voice"
+    assert fake_assistant.named("start_session") == [("start_session",)]
+    window.voice_page()._chat_btn.click()
+    qt_app.processEvents()
+    assert window.current_page_key() == "chat"
+    assert fake_assistant.named("stop_session") == [("stop_session",)]
+    # Switching between non-voice pages never starts/stops the session.
+    window.show_page("history", animate=False)
+    window.show_page("settings", animate=False)
+    qt_app.processEvents()
+    assert len(fake_assistant.named("start_session")) == 1
+    assert len(fake_assistant.named("stop_session")) == 1
 
 
 # ---------------------------------------------------------------------- voice
-def test_voice_states_and_waveform_timer(window, qt_app):
+def test_voice_page_has_no_preview_state_controls(window, qt_app):
+    voice = window.voice_page()
+    assert not hasattr(voice, "_state_buttons")
+    assert not hasattr(voice, "_state_group")
+    # No button on the page uses a voice-state label.
+    state_labels = {info["label"] for info in VOICE_STATES.values()}
+    button_texts = {button.text() for button in voice.findChildren(QPushButton)}
+    assert button_texts.isdisjoint(state_labels)
+    assert voice._mute_btn.text() == "Mute microphone"
+    assert voice._stop_btn.text() == "Stop speaking"
+    assert voice._retry_btn.text() == "Try again"
+    assert voice._chat_btn.text() == "Switch to chat"
+    assert voice._retry_btn.isHidden()
+    assert not voice._stop_btn.isEnabled()
+
+
+def test_voice_page_renders_engine_states(window, qt_app, fake_assistant):
     window.show_page("voice", animate=False)
     qt_app.processEvents()
     voice = window.voice_page()
     waveform = voice.waveform()
-
-    assert len(voice._state_buttons) == 10
     assert set(STATE_ORDER) == set(VOICE_STATES)
 
-    # Idle: no animation timer while visible.
-    voice.set_state("idle")
-    qt_app.processEvents()
-    assert not waveform.is_animating()
-
     for key in STATE_ORDER:
-        voice.set_state(key)
+        fake_assistant.emit(StateChanged(AssistantState(key)))
         qt_app.processEvents()
         info = VOICE_STATES[key]
         assert voice.state == key
         assert voice._state_pill.text() == info["label"]
         assert voice._title.text() == info["title"]
-        assert voice._stop_btn.isEnabled() == (key in ("generating_speech", "speaking"))
-        assert voice._state_buttons[key].isChecked()
+        assert voice._description.text() == info["description"]
+        assert voice._stop_btn.isEnabled() == (key in STOP_ENABLED)
+        assert voice._retry_btn.isHidden() == (key not in RETRY_VISIBLE)
         if info["animated"] and voice.isVisible():
             assert waveform.is_animating(), key
         elif not info["animated"]:
             assert not waveform.is_animating(), key
 
-    # Stop speaking from "speaking" interrupts and then returns to idle.
-    voice.set_state("speaking")
-    voice._stop_btn.click()
+    # The ERROR state shows the engine's detail message instead of the generic text.
+    detail = "Groq API key is missing. Add GROQ_API_KEY to the .env file in the project folder and restart Personal AI."
+    fake_assistant.emit(StateChanged(AssistantState.ERROR, detail))
     qt_app.processEvents()
-    assert voice.state == "interrupted"
+    assert voice.state == "error"
+    assert voice._description.text() == detail
     assert not waveform.is_animating()
-    assert wait_until(lambda: voice.state == "idle", 3000)
+    assert not voice._retry_btn.isHidden()
 
-    # Timer stops when the page is hidden.
-    voice.set_state("listening")
-    qt_app.processEvents()
-    assert waveform.is_animating()
+    # States also arrive while another page is visible.
     window.show_page("chat", animate=False)
     qt_app.processEvents()
-    assert not waveform.is_animating()
+    fake_assistant.emit(StateChanged(AssistantState.LISTENING))
+    qt_app.processEvents()
+    assert voice.state == "listening"
+    assert not waveform.is_animating()  # page hidden -> animation timer stopped
 
 
-def test_voice_mute_and_shortcut(window, qt_app):
+def test_voice_controls_send_engine_commands(window, qt_app, fake_assistant):
     window.show_page("voice", animate=False)
     qt_app.processEvents()
     voice = window.voice_page()
+
+    # Try again (visible on error/offline) restarts the session.
+    fake_assistant.emit(StateChanged(AssistantState.ERROR, "Microphone unavailable"))
+    qt_app.processEvents()
+    assert not voice._retry_btn.isHidden()
+    voice._retry_btn.click()
+    qt_app.processEvents()
+    assert fake_assistant.named("restart_session") == [("restart_session",)]
+
+    # Stop speaking / Stop reply sends stop_response when active.
+    fake_assistant.emit(StateChanged(AssistantState.SPEAKING))
+    qt_app.processEvents()
+    assert voice._stop_btn.isEnabled()
+    voice._stop_btn.click()
+    qt_app.processEvents()
+    assert fake_assistant.named("stop_response") == [("stop_response",)]
+
+    fake_assistant.emit(StateChanged(AssistantState.THINKING))
+    qt_app.processEvents()
+    assert voice._stop_btn.isEnabled()
+
+    # Mute toggles push the state to the engine; clicking does not change local state by timer.
     assert not voice.is_muted()
     voice._mute_btn.click()
     qt_app.processEvents()
     assert voice.is_muted()
     assert "muted" in voice._mute_btn.text().lower()
+    assert fake_assistant.named("set_muted") == [("set_muted", True)]
     voice._mute_shortcut.activated.emit()
     qt_app.processEvents()
     assert not voice.is_muted()
+    assert fake_assistant.named("set_muted") == [("set_muted", True), ("set_muted", False)]
+
+
+def test_voice_waveform_animation_tracks_visibility(window, qt_app, fake_assistant):
+    voice = window.voice_page()
+    waveform = voice.waveform()
+
+    # Idle: no animation timer while visible.
+    window.show_page("voice", animate=False)
+    qt_app.processEvents()
+    fake_assistant.emit(StateChanged(AssistantState.IDLE))
+    qt_app.processEvents()
+    assert not waveform.is_animating()
+
+    fake_assistant.emit(StateChanged(AssistantState.LISTENING))
+    qt_app.processEvents()
+    assert waveform.is_animating()
+
+    # Timer stops when the page is hidden, resumes when shown again.
+    window.show_page("chat", animate=False)
+    qt_app.processEvents()
+    assert not waveform.is_animating()
+    window.show_page("voice", animate=False)
+    qt_app.processEvents()
+    assert waveform.is_animating()
+
+    fake_assistant.emit(StateChanged(AssistantState.INTERRUPTED))
+    qt_app.processEvents()
+    assert not waveform.is_animating()
 
 
 # -------------------------------------------------------------------- history
@@ -386,6 +761,7 @@ def test_history_open_conversation_switches_to_chat(window, qt_app):
     assert window.current_page_key() == "chat"
     assert window.chat_page()._conversation_id == conversation.id
     assert len(window.chat_page()._entries) == len(conversation.messages)
+    assert window.bridge().snapshot_history() == window.chat_page().history()
 
 
 # --------------------------------------------------------------------- memory
@@ -486,6 +862,7 @@ def test_settings_delete_history_clears_everything(window, qt_app, monkeypatch):
     assert window.chat_page()._conversation_id is None
     assert not window.chat_page()._empty_wrap.isHidden()
     assert window.chat_page()._entries == []
+    assert window.bridge().snapshot_history() == []
 
     # History page shows its empty state too.
     window.show_page("history", animate=False)
@@ -502,13 +879,39 @@ def test_no_animation_timers_when_idle(window, qt_app):
     voice = window.voice_page()
     assert not voice.waveform().is_animating()
     chat = window.chat_page()
-    assert not chat._typing_timer.isActive()
-    assert not chat._delay_timer.isActive()
+    assert not hasattr(chat, "_typing_timer")
+    assert not hasattr(chat, "_delay_timer")
 
 
 def test_ui_does_not_import_services_or_audio():
+    import app.interface.bridge as bridge_module
     import app.interface.main_window as mw
 
-    source = open(mw.__file__, encoding="utf-8").read()
-    for forbidden in ("sounddevice", "faster_whisper", "groq", "kokoro", "sqlite3"):
-        assert forbidden not in source.lower()
+    for module in (mw, bridge_module):
+        source = open(module.__file__, encoding="utf-8").read()
+        for forbidden in ("sounddevice", "faster_whisper", "groq", "kokoro", "sqlite3"):
+            assert forbidden not in source.lower(), (module.__name__, forbidden)
+
+
+def test_core_and_services_are_pyside6_free():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "app"
+    checked = 0
+    for folder in ("core", "ai", "voice", "storage"):
+        for path in (root / folder).rglob("*.py"):
+            checked += 1
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [node.module or ""]
+                else:
+                    continue
+                for name in names:
+                    assert not name.startswith(("PySide6", "PySide")), (
+                        f"{path} must not import {name}"
+                    )
+    assert checked > 0

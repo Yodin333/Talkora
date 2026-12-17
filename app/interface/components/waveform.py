@@ -19,7 +19,7 @@ VOICE_STATES: dict[str, dict] = {
     "idle": {
         "label": "Idle",
         "title": "Ready when you are",
-        "description": "Start a voice conversation and I'll listen automatically. Use the state preview below to see how every assistant state looks.",
+        "description": "Voice mode is not listening right now. Open the Voice mode page to start a hands-free conversation.",
         "tone": "neutral",
         "color": "text_muted",
         "animated": False,
@@ -59,7 +59,7 @@ VOICE_STATES: dict[str, dict] = {
     "thinking": {
         "label": "Thinking",
         "title": "Thinking…",
-        "description": "Groq is generating a response. The first complete sentence is sent to Kokoro as soon as it's ready.",
+        "description": "Groq is generating a reply. When it's ready, Kokoro turns it into speech.",
         "tone": "accent",
         "color": "accent",
         "animated": True,
@@ -69,7 +69,7 @@ VOICE_STATES: dict[str, dict] = {
     "generating_speech": {
         "label": "Generating speech",
         "title": "Preparing voice…",
-        "description": "Kokoro is converting a complete sentence into speech before playback starts.",
+        "description": "Kokoro is converting the reply into speech before playback starts.",
         "tone": "accent",
         "color": "generating",
         "animated": True,
@@ -99,7 +99,7 @@ VOICE_STATES: dict[str, dict] = {
     "error": {
         "label": "Error",
         "title": "Something went wrong",
-        "description": "A microphone, network or speech error occurred. Check the Activity page, then try again.",
+        "description": "A microphone, network or speech error occurred. Read the message above, then try again.",
         "tone": "error",
         "color": "error",
         "animated": False,

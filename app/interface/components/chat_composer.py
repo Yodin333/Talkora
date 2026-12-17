@@ -62,7 +62,7 @@ class ChatComposer(QFrame):
         self._mic_btn.setFixedSize(34, 34)
         self._mic_btn.setIconSize(QSize(18, 18))
         self._mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._mic_btn.setToolTip("Microphone — opens Voice mode (live voice arrives in Stage 3)")
+        self._mic_btn.setToolTip("Microphone — opens Voice mode")
         self._mic_btn.clicked.connect(self.voice_mode_requested)
         apply_button_icon(self._mic_btn, "mic", "secondary", theme, 18)
         row.addWidget(self._mic_btn)

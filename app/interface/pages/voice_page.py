@@ -1,17 +1,17 @@
-"""Voice mode page: waveform, state indicators and demo state preview.
+"""Voice mode page: live assistant state, waveform and voice controls.
 
-Stage 2 shows the visual voice experience with an interactive state preview.
-The real microphone/VAD/STT/TTS state machine arrives in Stage 3.
+The page contains no audio or AI logic: it renders state events forwarded by
+the ``EngineBridge`` and emits signals for user actions (stop, mute, retry,
+switch to chat). The microphone is opened by the engine while this page is
+active.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -20,16 +20,19 @@ from PySide6.QtWidgets import (
 )
 
 from ..components.status_pill import StatusPill
-from ..components.waveform import STATE_ORDER, VOICE_STATES, Waveform
+from ..components.waveform import VOICE_STATES, Waveform
 from ..icons import apply_button_icon
 from ..themes.manager import ThemeManager
 
-_STOP_ENABLED_STATES = ("generating_speech", "speaking")
-_PREVIEW_COLUMNS = 5
+_STOP_ENABLED_STATES = ("thinking", "generating_speech", "speaking")
+_RETRY_VISIBLE_STATES = ("error", "offline")
 
 
 class VoicePage(QWidget):
     chat_requested = Signal()
+    stop_requested = Signal()
+    restart_requested = Signal()
+    mute_changed = Signal(bool)
 
     def __init__(self, theme: ThemeManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -135,11 +138,21 @@ class VoicePage(QWidget):
         self._stop_btn = QPushButton("Stop speaking", stage)
         self._stop_btn.setProperty("variant", "secondary")
         self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._stop_btn.setToolTip("Stop the current spoken response")
+        self._stop_btn.setToolTip("Stop the current reply or spoken response")
         self._stop_btn.setIconSize(QSize(14, 14))
-        self._stop_btn.clicked.connect(self._stop_speaking)
+        self._stop_btn.clicked.connect(self.stop_requested)
         apply_button_icon(self._stop_btn, "stop", "error", self._theme, 14)
         controls.addWidget(self._stop_btn)
+
+        self._retry_btn = QPushButton("Try again", stage)
+        self._retry_btn.setProperty("variant", "primary")
+        self._retry_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._retry_btn.setToolTip("Restart the voice session and try again")
+        self._retry_btn.setIconSize(QSize(15, 15))
+        self._retry_btn.clicked.connect(self.restart_requested)
+        apply_button_icon(self._retry_btn, "retry", "on_accent", self._theme, 15)
+        self._retry_btn.setVisible(False)
+        controls.addWidget(self._retry_btn)
 
         self._chat_btn = QPushButton("Switch to chat", stage)
         self._chat_btn.setProperty("variant", "ghost")
@@ -154,44 +167,6 @@ class VoicePage(QWidget):
         stage_layout.addLayout(controls)
         layout.addWidget(stage, 1)
 
-        # Demo state preview card
-        preview = QFrame(self)
-        preview.setProperty("card", "flat")
-        preview_layout = QVBoxLayout(preview)
-        preview_layout.setContentsMargins(16, 12, 16, 14)
-        preview_layout.setSpacing(10)
-
-        preview_header = QHBoxLayout()
-        preview_title = QLabel("Preview assistant states", preview)
-        preview_title.setObjectName("RowTitle")
-        preview_header.addWidget(preview_title)
-        preview_header.addStretch(1)
-        demo_chip = QLabel("Demo controls", preview)
-        demo_chip.setProperty("chip", "neutral")
-        preview_header.addWidget(demo_chip)
-        preview_layout.addLayout(preview_header)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(8)
-        self._state_group = QButtonGroup(self)
-        self._state_group.setExclusive(True)
-        self._state_buttons: dict[str, QPushButton] = {}
-        for index, key in enumerate(STATE_ORDER):
-            btn = QPushButton(VOICE_STATES[key]["label"], preview)
-            btn.setProperty("variant", "chip")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(VOICE_STATES[key]["description"])
-            btn.clicked.connect(lambda _checked=False, k=key: self.set_state(k))
-            self._state_group.addButton(btn)
-            self._state_buttons[key] = btn
-            grid.addWidget(btn, index // _PREVIEW_COLUMNS, index % _PREVIEW_COLUMNS)
-        for column in range(_PREVIEW_COLUMNS):
-            grid.setColumnStretch(column, 1)
-        preview_layout.addLayout(grid)
-        layout.addWidget(preview, 0)
-
     @staticmethod
     def _make_chip(text: str, tone: str) -> QLabel:
         label = QLabel(text)
@@ -203,7 +178,8 @@ class VoicePage(QWidget):
     def state(self) -> str:
         return self._state
 
-    def set_state(self, key: str) -> None:
+    def set_state(self, key: str, detail: str = "") -> None:
+        """Render an engine state. ``detail`` (e.g. an error message) replaces the generic description."""
         if key not in VOICE_STATES:
             raise ValueError(f"Unknown voice state: {key!r}")
         self._state = key
@@ -212,12 +188,9 @@ class VoicePage(QWidget):
         self._waveform.set_state(key)
         self._state_pill.set_status(info["label"], info["tone"])
         self._title.setText(info["title"])
-        self._description.setText(info["description"])
+        self._description.setText(detail or info["description"])
         self._stop_btn.setEnabled(key in _STOP_ENABLED_STATES)
-
-        button = self._state_buttons.get(key)
-        if button is not None and not button.isChecked():
-            button.setChecked(True)
+        self._retry_btn.setVisible(key in _RETRY_VISIBLE_STATES)
 
     def is_muted(self) -> bool:
         return self._muted
@@ -229,14 +202,6 @@ class VoicePage(QWidget):
         return self._waveform
 
     # -------------------------------------------------------------- internals
-    def _stop_speaking(self) -> None:
-        self.set_state("interrupted")
-        QTimer.singleShot(1600, self._return_to_idle_if_interrupted)
-
-    def _return_to_idle_if_interrupted(self) -> None:
-        if self._state == "interrupted":
-            self.set_state("idle")
-
     def _toggle_mute(self) -> None:
         self._mute_btn.toggle()
 
@@ -245,10 +210,12 @@ class VoicePage(QWidget):
         self._mute_btn.setText("Microphone muted" if checked else "Mute microphone")
         self._mute_btn.setToolTip("Unmute the microphone (Ctrl+M)" if checked else "Mute the microphone (Ctrl+M)")
         apply_button_icon(self._mute_btn, "mic", "accent" if checked else "secondary", self._theme, 16)
+        self.mute_changed.emit(checked)
 
     def _on_theme_changed(self, _mode: str) -> None:
         # Re-apply state-colored icons after the palette changed.
         self._mute_btn.setIconSize(QSize(16, 16))
         apply_button_icon(self._mute_btn, "mic", "accent" if self._muted else "secondary", self._theme, 16)
         apply_button_icon(self._stop_btn, "stop", "error", self._theme, 14)
+        apply_button_icon(self._retry_btn, "retry", "on_accent", self._theme, 15)
         apply_button_icon(self._chat_btn, "chat", "secondary", self._theme, 16)
