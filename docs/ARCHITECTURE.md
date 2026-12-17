@@ -1,14 +1,16 @@
 # Architecture — Personal AI
 
-Status: **Stage 3 baseline** (§4 marks what exists today; Stage 3 voice engine is
-non-streaming, Stage 4 adds streaming). This document describes both what exists
-today and the target design for the next stages. When the design changes, update
-this file and record the reason in `docs/DECISIONS.md`.
+Status: **Stage 3.5 baseline** (§4 marks what exists today; Stage 3 voice engine is
+non-streaming, Stage 3.5 adds offline English ↔ Japanese translation, Stage 4
+adds streaming). This document describes both what exists today and the target
+design for the next stages. When the design changes, update this file and record
+the reason in `docs/DECISIONS.md`.
 
 ## 1. Design principles
 
-1. **Core is UI-independent.** `app.core`, `app.voice`, `app.ai`, `app.storage`
-   never import PySide6. The interface observes state/events and sends commands.
+1. **Core is UI-independent.** `app.core`, `app.voice`, `app.ai`,
+   `app.translation`, `app.storage` never import PySide6. The interface observes
+   state/events and sends commands.
 2. **One owner per resource.** `AudioManager` owns all audio devices; models
    (Whisper, Silero, Kokoro) are loaded once and reused.
 3. **Streaming by default.** Text and speech flow incrementally through bounded
@@ -46,9 +48,11 @@ this file and record the reason in `docs/DECISIONS.md`.
                                                    * = later stage
 ```
 
-Rule: arrows only point **down**. `app.voice`/`app.ai`/`app.storage` must not
-import `app.interface` or PySide6. `app.core.assistant` is the only place that
-coordinates voice + AI + storage for a conversation turn.
+Rule: arrows only point **down**. `app.voice`/`app.ai`/`app.translation`/`app.storage`
+must not import `app.interface` or PySide6. `app.core.assistant` coordinates
+voice + AI + storage for a conversation turn and coordinates speaker preemption
+with `app.translation.TranslationManager` (both share the single `TTSManager` and
+`AudioManager` owned by the application).
 
 ## 3. Existing working prototype (Stage 0 findings)
 
@@ -88,8 +92,10 @@ error recovery, no timing measurements.
   `regenerate(history, *, speak=False)`, `warmup_tts`, `stop_response`,
   `set_muted`, `shutdown`; emits events to listeners. Stage 3 replies are
   non-streaming.
-- `bootstrap.py` — **exists (Stage 3)**: `create_assistant()` builds the real
-  engine (loads `.env`, ensures data dirs, constructs the services).
+- `bootstrap.py` — **exists (Stage 3, extended Stage 3.5)**: `create_assistant()`
+  builds the real engine (loads `.env`, ensures data dirs, constructs shared
+  `AudioManager` and `TTSManager`, wires `Assistant` and attaches
+  `TranslationManager`).
 - `logging.py` — rotating file logging in `logs_dir`, redaction of secrets,
   debug toggle (later stage).
 
@@ -131,6 +137,19 @@ error recovery, no timing measurements.
 - `conversation.py` — builds message context from history + memory, manages
   turn-taking, cancellation propagation (later).
 
+### app/translation (Stage 3.5 — PySide6-free, independent of AI/Groq)
+- `errors.py` — typed, user-safe translation/model errors.
+- `language_detector.py` — `en`/`ja` Unicode script detection; explicit errors
+  for unsupported scripts (e.g. Nepali) and ambiguous Han-only text.
+- `translator.py` — lazy `ArgosTranslator` redirecting Argos data/config/cache
+  to `<data_dir>/translation`, filesystem-only status, streamed `.argosmodel`
+  install with progress/cancel, removal with cache clear/GC, offline Stanza SBD
+  patch + punctuation fallback (`_split_sentences_offline`).
+- `translation_manager.py` — `TranslationManager` worker thread + bounded command
+  queue, text-first translation events, click-only Kokoro speech (`jf_alpha`
+  `lang='j'`, `af_heart` `lang='a'`) with replay cache, cross-feature speaker
+  preemption with `Assistant`, and model management jobs.
+
 ### app/storage (Stage 6)
 - `database.py` — SQLite connection management (WAL, foreign keys), migrations.
 - `history.py` — conversations/messages CRUD, search, rename, delete, restore,
@@ -151,9 +170,10 @@ error recovery, no timing measurements.
   ToggleSwitch, Waveform, EmptyState, MessageBubble, ChatComposer (including
   the “Text only / Text + voice” reply-mode toggle), ConfirmDialog,
   TextInputDialog.
-- `pages/` — `chat_page.py` & `voice_page.py` (wired to live engine in
-  Stage 3), `history_page.py`, `memory_page.py`, `activity_page.py`,
-  `settings_page.py` (still sample data/placeholders until later stages).
+- `pages/` — `chat_page.py`, `voice_page.py` (Stage 3) & `translation_page.py`
+  (Stage 3.5) wired to live engines; `history_page.py`, `memory_page.py`,
+  `activity_page.py`, `settings_page.py` (still sample data/placeholders until
+  later stages).
 - `mock_data.py` — in-memory `MockStore` (Stage 6 replaces with SQLite).
 
 ## 5. Streaming speech pipeline (Stage 4)

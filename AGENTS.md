@@ -20,15 +20,16 @@ needed to continue belongs in this repository.
   folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stages 0–3 implemented (Stage 3 = live non-streaming text chat +
-  Voice mode wired to a PySide6-free engine; 110 tests passing). Typed replies
-  can be text-only (default) or text + spoken voice via the composer toggle
-  (D-024). Live Groq text chat, real-model voice loop and barge-in (synthetic
-  mic audio), and real-model text+voice typed-reply smoke verified 2026-12-17
-  using the key in the git-ignored project `.env`. Human microphone /
-  speakers-vs-headphones check still recommended. **Stage 4 (streaming
-  pipeline) is next.** History/Memory/Activity pages still use in-memory sample
-  data.
+- **Status:** Stages 0–3.5 implemented (Stage 3 = live non-streaming text chat +
+  Voice mode; Stage 3.5 = offline English ↔ Japanese translation + click-only
+  speech sharing the single `AudioManager` and `TTSManager`; **218 tests
+  passing**). Typed replies can be text-only (default) or text + spoken voice
+  via the composer toggle (D-024). Live Groq text chat, real-model voice loop
+  and barge-in (synthetic mic audio), real-model text+voice typed-reply smoke,
+  and real offline `en↔ja` translation + click-only speech (sockets blocked)
+  verified 2026-12-17. Human microphone / speakers-vs-headphones check still
+  recommended. **Stage 4 (streaming pipeline) is next.** History/Memory/Activity
+  pages still use in-memory sample data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
   `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.
@@ -77,7 +78,7 @@ cd "C:\Users\user\Desktop\AI assistent"
 Dependency direction (never reverse it):
 
 ```
-app.interface  →  app.core  →  app.voice / app.ai / app.storage
+app.interface  →  app.core  →  app.voice / app.ai / app.translation / app.storage
 ```
 
 - `app.core` and all services must stay **independent of PySide6** (future

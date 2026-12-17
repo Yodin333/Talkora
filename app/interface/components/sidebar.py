@@ -28,6 +28,7 @@ class Sidebar(QWidget):
     NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
         ("chat", "Chat", "chat"),
         ("voice", "Voice mode", "audio-lines"),
+        ("translation", "Translation", "languages"),
         ("history", "Chat history", "history"),
         ("memory", "Memory", "bookmark"),
         ("activity", "Activity", "activity"),
@@ -101,14 +102,17 @@ class Sidebar(QWidget):
         info_layout.setContentsMargins(12, 10, 12, 10)
         info_layout.setSpacing(6)
         info_layout.addWidget(StatusPill(theme, "Local voice · Groq AI", "accent", info))
-        note = QLabel("Speech recognition and speech generation stay on this device. AI replies are generated with Groq.", info)
+        note = QLabel(
+            "Speech and offline translation stay on this device. AI replies use Groq.",
+            info,
+        )
         note.setObjectName("Caption")
         note.setWordWrap(True)
         info_layout.addWidget(note)
         layout.addWidget(info)
         layout.addSpacing(4)
 
-        version = QLabel("v0.1.0 · Stage 3 voice engine", self)
+        version = QLabel("v0.1.0 · Stage 3.5 offline translation", self)
         version.setObjectName("BrandSub")
         version.setContentsMargins(4, 0, 0, 0)
         layout.addWidget(version)

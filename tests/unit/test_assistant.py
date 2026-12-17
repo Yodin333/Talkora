@@ -945,3 +945,105 @@ def test_shutdown_stops_worker_audio_and_tts(make_harness):
     time.sleep(0.08)
     assert h.mic.started == 1
     assert h.last_state() == "listening"
+
+
+# ------------------------------------------- translation speech coordination
+class FakeTranslation:
+    def __init__(self) -> None:
+        self.stop_calls = 0
+        self.shutdown_calls = 0
+        self.on_stop = None
+        self.on_shutdown = None
+
+    def stop_speech(self) -> None:
+        self.stop_calls += 1
+        if self.on_stop is not None:
+            self.on_stop()
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
+        if self.on_shutdown is not None:
+            self.on_shutdown()
+
+
+def test_spoken_text_reply_stops_translation_speech_before_synthesis(make_harness):
+    h = make_harness(replies=["声に出す返事です。"])
+    order: list[str] = []
+    translation = FakeTranslation()
+    translation.on_stop = lambda: order.append("translation_stop")
+    h.assistant.attach_translation(translation)
+    original_synthesize = h.tts.synthesize
+
+    def recording_synthesize(*args, **kwargs):
+        order.append("tts")
+        return original_synthesize(*args, **kwargs)
+
+    h.tts.synthesize = recording_synthesize
+
+    h.assistant.send_text("話して", [], speak=True)
+    assert h.wait_state("speaking"), h.state_tuples()
+    assert wait_until(lambda: h.playback.playing)
+    assert order == ["translation_stop", "tts"]
+    assert translation.stop_calls == 1
+
+    h.playback.finish()
+    assert h.wait_state("idle"), h.state_tuples()
+    assert h.mic.started == 0
+
+
+def test_stop_speech_if_active_cancels_spoken_reply_and_acknowledges(make_harness):
+    h = make_harness(replies=["長い返事です。"])
+    h.assistant.send_text("話して", [], speak=True)
+    assert h.wait_state("speaking"), h.state_tuples()
+    assert wait_until(lambda: h.playback.playing)
+    wav = h.tts.paths[0]
+
+    acknowledged = h.assistant.stop_speech_if_active(timeout=1.5)
+    assert acknowledged is True
+    assert h.playback.stops >= 1
+    assert not h.playback.playing
+    assert wait_until(lambda: "interrupted" in h.states(), timeout=3.0), h.state_tuples()
+    assert h.wait_state("idle"), h.state_tuples()
+    assert wait_until(lambda: not wav.exists())
+    assert h.mic.started == 0
+
+    # While idle the preempt command is acknowledged immediately too.
+    assert h.assistant.stop_speech_if_active(timeout=1.0) is True
+
+
+def test_stop_speech_if_active_without_worker_stops_audio_and_reports_false(make_harness):
+    h = make_harness()
+    assert h.assistant._worker is None
+    h.playback.playing = True
+    assert h.assistant.stop_speech_if_active(timeout=0.2) is False
+    assert h.playback.stops == 1
+    assert not h.playback.playing
+
+
+def test_shutdown_stops_attached_translation_before_shared_resources(make_harness):
+    h = make_harness()
+    order: list[str] = []
+    translation = FakeTranslation()
+    translation.on_shutdown = lambda: order.append("translation")
+    h.assistant.attach_translation(translation)
+
+    original_tts_shutdown = h.tts.shutdown
+
+    def recording_tts_shutdown(*args, **kwargs):
+        order.append("tts")
+        return original_tts_shutdown(*args, **kwargs)
+
+    h.tts.shutdown = recording_tts_shutdown
+    original_playback_close = h.playback.close
+
+    def recording_playback_close():
+        order.append("audio")
+        return original_playback_close()
+
+    h.playback.close = recording_playback_close
+
+    h.assistant.shutdown(timeout=3.0)
+    assert translation.shutdown_calls == 1
+    assert order == ["translation", "tts", "audio"]
+    assert h.tts.shutdown_called is True
+    assert h.playback.closed is True

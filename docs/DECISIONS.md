@@ -364,7 +364,7 @@ reply is text only or both text and spoken voice.
   streaming/sentence queue will apply to both paths.
 
 ## D-025 — Offline translation: Argos Translate, English ↔ Japanese only, dedicated page
-**Date:** 2026-12-17 · **Status:** Accepted (implementation in progress)
+**Date:** 2026-12-17 · **Status:** Accepted
 
 User request: a separate offline translation feature that does not depend on
 Groq or the conversation system, with modern UI, model management and
@@ -387,7 +387,12 @@ click-only local speech.
   if it was already imported. Model status reads `metadata.json` from disk
   without importing Argos; Argos is imported lazily on the first translation.
   The stanza sentencizer pipeline is forced to `DownloadMethod.NONE` so it can
-  never fetch resources at translation time.
+  never fetch resources at translation time; if `stanza==1.11.1` raises on the
+  older checkpoints bundled inside Argos v1.1 packages when offline (missing
+  `resources[lang]['packages']` / `feat_dropout` / `lexicon` / `all_caps`),
+  `StanzaSentencizer.split_sentences` falls back automatically to a
+  deterministic offline English/Japanese punctuation splitter
+  (`_split_sentences_offline`).
 - **Model management:** the official v1.1 package URLs are pinned in
   `ModelSpec` (`translate-en_ja-1_1.argosmodel`,
   `translate-ja_en-1_1.argosmodel` on `argos-net.com`). Installation streams

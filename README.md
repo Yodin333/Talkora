@@ -6,14 +6,16 @@ local voice activity detection (Silero VAD), Groq streaming AI responses, local
 Japanese speech generation (Kokoro TTS), interruption, wake word, conversation
 history and personal memory.
 
-> **Current status: Stages 0–3 implemented — live text chat + Voice mode
-> (non-streaming voice engine).** Chat and Voice mode use the real engine
-> (Groq, Silero VAD, Faster-Whisper, Kokoro TTS) when `GROQ_API_KEY` is set in
-> `.env`; without a key Voice mode shows a clear missing-key message. Typed
-> messages are answered as text only by default, or as text + spoken voice
-> with the composer’s “Text only / Text + voice” toggle. Chat history, Memory
-> and Activity still use in-memory sample data, and streaming speech arrives
-> in Stage 4. See
+> **Current status: Stages 0–3.5 implemented — live text chat, Voice mode
+> (non-streaming voice engine), and offline English ↔ Japanese translation.**
+> Chat and Voice mode use the real engine (Groq, Silero VAD, Faster-Whisper,
+> Kokoro TTS) when `GROQ_API_KEY` is set in `.env`; without a key Voice mode
+> shows a clear missing-key message. Typed messages are answered as text only
+> by default, or as text + spoken voice with the composer’s “Text only /
+> Text + voice” toggle. **Translation** runs 100% offline via Argos Translate
+> (`en ↔ ja` only, one-time model download in the app) with click-only Kokoro
+> speech sharing the single speech worker. Chat history, Memory and Activity
+> still use in-memory sample data, and streaming speech arrives in Stage 4. See
 > [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
 > [`docs/TASKS.md`](docs/TASKS.md).
 
@@ -79,9 +81,12 @@ notepad .env
 ```
 
 This opens the **Personal AI** desktop window. Useful shortcuts: `Ctrl+N` new
-conversation, `Ctrl+1…6` switch pages, `Ctrl+M` mute microphone in Voice mode,
-`Enter` send / `Shift+Enter` new line. Open **Voice mode** to start a voice
-session (microphone opens only while that page is open).
+conversation, `Ctrl+1…7` switch pages, `Ctrl+M` mute microphone in Voice mode,
+`Enter` send / `Shift+Enter` new line (`Ctrl+Enter` translates on the
+Translation page). Open **Voice mode** to start a voice session (microphone
+opens only while that page is open). Open **Translation** for offline English ↔
+Japanese translation and click-only speech (models download once in **Offline
+models** and then work without internet).
 
 > **Chat** needs `GROQ_API_KEY` in `.env` for live replies; without it an error
 > bubble explains what to add. **Voice mode** also needs the key (it shows a
@@ -125,10 +130,11 @@ AI assistent/
 │   ├── core/                  # config, events, assistant orchestrator, bootstrap
 │   ├── interface/             # main_window, bridge, pages, components, themes, icons, mock_data
 │   ├── voice/                 # microphone, vad, speech_to_text, tts_worker, text_to_speech, audio_manager, errors
+│   ├── translation/           # offline en<->ja Argos wrapper, language_detector, translation_manager, errors
 │   ├── ai/                    # prompts, providers/ (base, groq_provider); streaming in Stage 4
 │   └── storage/               # database, history, memory (Stage 6)
 ├── assets/
-│   ├── icons/                 # 27 line SVG icons, recolored per theme
+│   ├── icons/                 # 31 line SVG icons, recolored per theme
 │   └── sounds/
 ├── tests/
 │   ├── unit/

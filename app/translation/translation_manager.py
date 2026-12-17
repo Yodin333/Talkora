@@ -214,6 +214,10 @@ class TranslationManager:
         self._speech_lock = threading.Lock()
         self._active_synth_cancel: threading.Event | None = None
         self._stop_pending = threading.Event()
+        # True only while translation playback owns the shared speaker. The
+        # queued stop/discard commands must never clip audio that another
+        # feature started after translation stopped (or never played).
+        self._owns_playback = False
         self._temp_paths_lock = threading.Lock()
         self._temp_paths: set[Path] = set()
 
@@ -290,8 +294,19 @@ class TranslationManager:
         with self._speech_lock:
             self._stop_pending.set()
             cancel = self._active_synth_cancel
+            owns_playback = self._owns_playback
+            if owns_playback:
+                self._owns_playback = False
         if cancel is not None:
             cancel.set()
+        if owns_playback:
+            # Stop our own audio now, synchronously, so a caller about to
+            # synthesize its own reply (Assistant) can never be clipped later
+            # when the queued stop command is processed on the worker thread.
+            try:
+                self._audio.stop_playback()
+            except Exception:
+                pass
         if self._shutdown:
             return
         self._ensure_worker()
@@ -340,6 +355,8 @@ class TranslationManager:
             self._stop_pending.set()
             cancel = self._active_synth_cancel
             self._active_synth_cancel = None
+            owns_playback = self._owns_playback
+            self._owns_playback = False
         if cancel is not None:
             cancel.set()
         with self._model_lock:
@@ -347,10 +364,11 @@ class TranslationManager:
             model_thread = self._model_thread
         if job is not None:
             job.cancel_event.set()
-        try:
-            self._audio.stop_playback()
-        except Exception:
-            pass
+        if owns_playback:
+            try:
+                self._audio.stop_playback()
+            except Exception:
+                pass
         if not self._commands.full():
             try:
                 self._commands.put_nowait((_CMD_SHUTDOWN,))
@@ -770,8 +788,19 @@ class TranslationManager:
                     self._set_speech_state(SPEECH_IDLE, "")
                 return
             self._preempt_other_speech()
-            if self._shutdown or not self._take_temp_path(path):
-                # Already cleaned up (e.g. shutdown raced); do not play.
+            if self._shutdown or self._stop_pending.is_set():
+                # Stop/shutdown arrived while waiting for other speech to end.
+                # On Stop keep the cached WAV for a later click; on shutdown the
+                # cleanup pass removes it.
+                if self._shutdown and self._cache is cache:
+                    self._cache = None
+                elif not self._shutdown:
+                    # Keep the WAV as the replay cache, outside transient tracking.
+                    self._take_temp_path(path)
+                    self._set_speech_state(SPEECH_IDLE, "")
+                return
+            if not self._take_temp_path(path):
+                # Already cleaned up; do not play.
                 if self._cache is cache:
                     self._cache = None
                 return
@@ -780,18 +809,41 @@ class TranslationManager:
     def _start_playback(self, cache: _SpeechCache) -> None:
         if self._shutdown:
             return
+        if self._stop_pending.is_set():
+            self._speech_phase = "idle"
+            self._set_speech_state(SPEECH_IDLE, "")
+            return
+        with self._speech_lock:
+            self._owns_playback = True
         try:
             self._audio.play_file(cache.path)
         except (PlaybackError, VoiceError) as exc:
+            with self._speech_lock:
+                self._owns_playback = False
             self._speech_phase = "idle"
             self._set_speech_state(
                 SPEECH_ERROR, str(exc) or "Could not play the generated speech."
             )
             return
         except Exception:
+            with self._speech_lock:
+                self._owns_playback = False
             logger.exception("Unexpected playback error")
             self._speech_phase = "idle"
             self._set_speech_state(SPEECH_ERROR, "Could not play the generated speech.")
+            return
+        if self._stop_pending.is_set() or self._shutdown:
+            # Stop arrived while play_file was starting: release the speaker
+            # immediately and stay idle (the cached WAV is kept for replay).
+            with self._speech_lock:
+                self._owns_playback = False
+            try:
+                self._audio.stop_playback()
+            except Exception:
+                pass
+            self._speech_phase = "idle"
+            if not self._shutdown:
+                self._set_speech_state(SPEECH_IDLE, "")
             return
         self._speech_phase = "playing"
         self._playback_started = time.monotonic()
@@ -810,11 +862,13 @@ class TranslationManager:
         elif self._playback_saw_playing or (
             time.monotonic() - self._playback_started
         ) > _PLAYBACK_START_GRACE_S:
+            with self._speech_lock:
+                self._owns_playback = False
             self._speech_phase = "idle"
             self._set_speech_state(SPEECH_IDLE, "")
 
     def _cancel_speech_job(self, *, stop_audio: bool, emit_idle: bool) -> None:
-        """Invalidate the active speech attempt, stop audio, keep the cache."""
+        """Invalidate the active speech attempt, stop our audio, keep the cache."""
         had_activity = (
             self._speech_phase in ("generating", "playing")
             or self._active_synth_cancel is not None
@@ -823,9 +877,14 @@ class TranslationManager:
             self._speech_seq += 1
             cancel = self._active_synth_cancel
             self._active_synth_cancel = None
+            owns_playback = self._owns_playback
+            if stop_audio and owns_playback:
+                self._owns_playback = False
+            else:
+                owns_playback = False
         if cancel is not None:
             cancel.set()
-        if stop_audio:
+        if owns_playback:
             try:
                 self._audio.stop_playback()
             except Exception:

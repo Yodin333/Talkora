@@ -359,6 +359,77 @@ QLabel#VoiceIcon {
     border-radius: 22px;
 }
 
+/* ---------- Translation ---------- */
+QTextEdit#TranslationInput {
+    background-color: transparent;
+    border: none;
+    padding: 2px 0;
+    font-size: 15px;
+    color: ${text_primary};
+}
+QTextEdit#TranslationInput:focus,
+QTextEdit#TranslationInput:disabled,
+QTextEdit#TranslationResult,
+QTextEdit#TranslationResult:focus {
+    background-color: transparent;
+    border: none;
+}
+QTextEdit#TranslationResult {
+    padding: 0;
+    font-size: 15px;
+    color: ${text_primary};
+}
+QLabel#TranslationCounter { font-size: 12px; color: ${text_secondary}; }
+QLabel#TranslationCounter[over="true"] { color: ${error}; font-weight: 600; }
+QLabel#TranslationDirection {
+    font-size: 12px;
+    font-weight: 600;
+    color: ${accent};
+}
+QLabel[status="loading"] { font-size: 13px; color: ${text_secondary}; }
+QLabel[notice="info"] {
+    background-color: ${info_soft};
+    color: ${info};
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+}
+QLabel[notice="success"] {
+    background-color: ${success_soft};
+    color: ${success};
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+}
+QLabel[notice="warning"] {
+    background-color: ${warning_soft};
+    color: ${warning};
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+}
+QLabel[notice="error"] {
+    background-color: ${error_soft};
+    color: ${error};
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+}
+QProgressBar#TranslationProgress, QProgressBar#ModelProgress {
+    background-color: ${surface_hover};
+    border: none;
+    border-radius: 3px;
+    min-height: 6px;
+    max-height: 6px;
+    text-align: center;
+    color: transparent;
+}
+QProgressBar#TranslationProgress::chunk, QProgressBar#ModelProgress::chunk {
+    background-color: ${accent};
+    border-radius: 3px;
+}
+QLabel#ModelStage { font-size: 12px; color: ${text_secondary}; }
+
 /* ---------- Inputs ---------- */
 QLineEdit, QTextEdit, QPlainTextEdit {
     background-color: ${input_bg};

@@ -217,6 +217,42 @@ mic opened):**
 | Second turn stopped by the user while speaking | `stop_response()` → `interrupted` in **0.02 s** → `idle`; playback stopped immediately, temp WAV deleted, no errors. |
 | Shutdown | Clean `assistant.shutdown()`; no leftover WAVs in `%LOCALAPPDATA%\PersonalAI\audio_cache`. |
 
+## Stage 3.5 verification record (2026-12-17)
+
+### Automated tests — 218 passed (+108 new tests)
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'; $env:QT_QPA_PLATFORM='offscreen'
+.\venv\Scripts\python.exe -m compileall -q app tests main.py
+.\venv\Scripts\python.exe -m pytest -v --tb=short
+```
+
+**Result:** `compileall` exit 0; **218 passed in 36.14 s** (0 failures, 0 skipped).
+
+| File | Tests | What it covers |
+|---|---|---|
+| `tests/unit/test_translation_language_detector.py` | 26 | Unicode script detection (`en`, `ja`, kana+kanji, mixed Latin+kana), empty/punctuation-only errors, Devanagari (Nepali), Hangul, Cyrillic, Arabic, Greek, Thai, Han-only ambiguity, `opposite()`, `pair_label()` |
+| `tests/unit/test_translation_translator.py` | 23 | Pinned `ModelSpec`s, filesystem-only `status()`/`statuses()` never importing `argostranslate`, `<data_dir>/translation` isolation, streamed install with fake opener + progress/cancel/incomplete/corrupt/unsafe-zip errors, `remove_model` + canonical cleanup, invalid-pair/missing/broken model errors, lazy `translate()` + error mapping, offline Stanza patch (`DownloadMethod.NONE`) + `_split_sentences_offline` fallback |
+| `tests/unit/test_translation_manager.py` | 33 | Worker loop + bounded queue: text-first results with zero autoplay, `en→ja`/`ja→en`, auto/manual source, empty/too-long/unsupported/same-language/missing-model failures, click-only `speak_translation` (`jf_alpha`/`af_heart`, loading/speaking/idle), replay cache, stop during generation/playback/preempt, `discard_speech`, new translation invalidation, TTS/playback errors, `stop_other_speech` preemption, `shutdown()` leaves shared TTS/Audio alive |
+| `tests/unit/test_ui_translation.py` | 16 | Sidebar `"Translation"` entry (`languages` icon, `Ctrl+3`, fits 640 px height), defaults/combos, missing-service & empty-status fallbacks, loading row + text-first result + stale request id filtering, errors, Clear + Swap + Copy feedback + theme icon refresh, click-only Speak + replay + error handling, model install progress/cancel/remove confirmation |
+| `tests/unit/test_assistant.py` | 37 (+4) | Existing 33 + 4 translation preemption tests (`_stop_translation_speech()` before spoken reply synthesis, `stop_speech_if_active()` cancelling active spoken reply & without worker, `shutdown()` stopping attached translation first) |
+| `tests/unit/test_ui_smoke.py` | 34 | Existing 34 with `test_core_and_services_are_pyside6_free` extended to verify `app/translation/` imports no PySide6 |
+| `tests/integration/test_ui_engine_integration.py` | 12 (+6) | Existing 6 + 6 translation integration tests (real `MainWindow` + `EngineBridge` + `Assistant` + `TranslationManager` + `AudioManager` with fakes): text-first `en↔ja` without Groq/mic, click-only speech + replay + new translation cache invalidation, translation speech preempting Assistant reply and Assistant reply preempting translation speech, leaving page stops speech while keeping cache, missing-model safe error |
+
+### Real offline verification (2026-12-17)
+
+Both official v1.1 Argos packages (`en→ja`, `ja→en`) installed via `ArgosTranslator.install_model` into `%LOCALAPPDATA%\PersonalAI\translation` (`ja→en` downloaded in 44.84 s; `en→ja` already present), then verified in-process with `socket.socket` blocked (raising `OSError`), real `ArgosTranslator`, real `TTSManager` (Kokoro subprocess), real `AudioManager.play_file` with guarded silent playback and a microphone factory asserting no mic access:
+
+| Check | Result |
+|---|---|
+| `en→ja` cold translation (sockets blocked) | `"Hello, nice to meet you today."` → 「こんにちは、今日あなたに会うのはうれしいです。」 in **5.25 s** (engine **5.20 s**); `TranslationCompleted` arrived with zero automatic TTS/playback. |
+| Click-only Japanese speech (`jf_alpha`, `lang='j'`) | **3.65 s** of 24 kHz audio in **68.33 s** (cold Kokoro worker + pipeline load); replay from cache in **0.016 s**. |
+| `ja→en` warm translation (sockets blocked) | 「今日はいい天気ですね。」 → `"It is a good weather today."` in **0.62 s** (engine **0.59 s**); zero autoplay. |
+| Click-only English speech (`af_heart`, `lang='a'`) | **2.10 s** of 24 kHz audio in **11.86 s** (shared Kokoro worker loading English pipeline). |
+| Error paths & isolation | Nepali (`"नमस्ते"`) → `unsupported`; same language → `same_language`; empty temp dir → `ModelNotInstalledError`; `Assistant` history & Groq untouched; `shutdown()` left `audio_cache` empty (0 WAVs) and no stray `~/.local/*/argos-translate` directories. |
+
+**Gotcha resolved during offline verification:** `stanza==1.11.1` cannot load the older Stanza checkpoints (`ewt.pt`, `gsd.pt`, old `resources.json` without `"packages"`) bundled inside Argos v1.1 packages when `DownloadMethod.NONE` prevents fetching new resources (`KeyError: 'packages'` / `'feat_dropout'` / `'lexicon'`, `ValueError: Feature function "all_caps"`). `_ensure_offline_stanza` in `app/translation/translator.py` catches this and falls back automatically to `_split_sentences_offline` (pure-Python English/Japanese punctuation SBD) with zero network access.
+
 ### Manual hardware / live-network test record
 
 | Test | Status | Notes |

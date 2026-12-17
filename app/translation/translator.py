@@ -28,6 +28,7 @@ import gc
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -218,8 +219,67 @@ def _package_is_complete(package_dir: Path) -> bool:
     return has_sbd
 
 
+_EN_ABBREVIATIONS: tuple[str, ...] = (
+    "Mr.",
+    "Mrs.",
+    "Ms.",
+    "Dr.",
+    "Prof.",
+    "Sr.",
+    "Jr.",
+    "St.",
+    "vs.",
+    "etc.",
+    "e.g.",
+    "i.e.",
+    "U.S.",
+    "U.K.",
+    "No.",
+)
+_CLOSING_PUNCT = "\"'”’)]}」』）】〉》〕"
+
+
+def _split_sentences_offline(text: str, lang_code: str = "en") -> list[str]:
+    """Deterministic offline sentence splitter for English and Japanese."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return []
+    if str(lang_code or "").lower().startswith("ja"):
+        parts = re.findall(
+            r"[^\n。！？]+(?:[。！？]+[" + re.escape(_CLOSING_PUNCT) + r"]*)?",
+            cleaned,
+        )
+        result = [part.strip() for part in parts if part.strip()]
+        return result or [cleaned]
+
+    sentences: list[str] = []
+    buffer = ""
+    for token in re.split(r"(\s+)", cleaned):
+        buffer += token
+        if not token.isspace():
+            continue
+        candidate = buffer.rstrip()
+        if not candidate:
+            continue
+        core = candidate.rstrip(_CLOSING_PUNCT)
+        if not core or core[-1] not in ".!?":
+            continue
+        if core.endswith(_EN_ABBREVIATIONS) or re.search(r"\b[A-Z]\.$", core):
+            continue
+        sentences.append(candidate)
+        buffer = ""
+    if buffer.strip():
+        sentences.append(buffer.strip())
+    return sentences or [cleaned]
+
+
 def _ensure_offline_stanza(stanza_module: Any, sbd_module: Any) -> None:
-    """Force the embedded stanza pipeline to never download resources."""
+    """Force the embedded stanza pipeline to never download resources.
+
+    Argos v1.1 packages bundle older Stanza checkpoints that can fail under
+    newer Stanza releases when ``DownloadMethod.NONE`` prevents fetching updated
+    resources; when that happens, fall back cleanly to offline punctuation SBD.
+    """
     cls = sbd_module.StanzaSentencizer
     current = cls.lazy_pipeline
     if getattr(current, "_personal_ai_offline", False):
@@ -242,6 +302,26 @@ def _ensure_offline_stanza(stanza_module: Any, sbd_module: Any) -> None:
 
     lazy_pipeline._personal_ai_offline = True  # type: ignore[attr-defined]
     cls.lazy_pipeline = lazy_pipeline
+
+    orig_split = getattr(cls, "split_sentences", None)
+    if callable(orig_split) and not getattr(orig_split, "_personal_ai_offline", False):
+
+        def split_sentences(self, text: str) -> list[str]:
+            lang_code = getattr(self, "stanza_lang_code", "en")
+            if getattr(self, "_personal_ai_sbd_fallback", False):
+                return _split_sentences_offline(text, lang_code)
+            try:
+                return orig_split(self, text)
+            except (KeyError, ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
+                logger.debug(
+                    "Stanza offline SBD unavailable (%s); using offline punctuation splitter",
+                    type(exc).__name__,
+                )
+                self._personal_ai_sbd_fallback = True
+                return _split_sentences_offline(text, lang_code)
+
+        split_sentences._personal_ai_offline = True  # type: ignore[attr-defined]
+        cls.split_sentences = split_sentences
 
 
 def _safe_member_parts(name: str) -> tuple[str, ...]:
@@ -444,7 +524,7 @@ class ArgosTranslator:
 
     # ------------------------------------------------------------ translation
     def translate(self, text: str, from_code: str, to_code: str) -> str:
-        if from_code not in ("en", "ja") or to_code not in ("en", "ja"):
+        if (from_code, to_code) not in SUPPORTED_PAIRS:
             raise UnsupportedLanguageError(
                 "Only English ↔ Japanese offline translation is supported."
             )
@@ -737,7 +817,7 @@ class ArgosTranslator:
             raise UnsupportedLanguageError(
                 "Only English ↔ Japanese offline translation is supported."
             )
-        spec = get_model_spec(from_code, to_code)
+        spec = self._specs_by_pair.get((from_code, to_code))
         with self._lock:
             dirs = self._matching_dirs(from_code, to_code)
             # Also remove a directory with the canonical name that lost its

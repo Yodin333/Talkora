@@ -1,34 +1,17 @@
 # Development Status
 
 **Last updated:** 2026-12-17
-**Current stage:** Stage 0 + 1 + 2 + 3 **implemented**; **Stage 3.5 — Offline
-English ↔ Japanese translation IN PROGRESS** (design + engine/voice probes done,
-implementation starting) → after that: **Stage 4 (Streaming pipeline)**
+**Current stage:** Stages 0 + 1 + 2 + 3 + **3.5 (Offline English ↔ Japanese translation)** **implemented & verified** → next: **Stage 4 (Streaming pipeline)**
 **Pending user input:** none blocking. Human hardware check still
 recommended: speak to Voice mode with the real microphone, on headphones vs
 laptop speakers (see `TESTING.md`).
 
-### Stage 3.5 design summary (in progress)
-- **Engine:** Argos Translate 1.11.0, English ↔ Japanese only (no Nepali). Both
-  official v1.1 model packages probed offline on CPU: en→ja first 3.00 s then
-  0.08–0.11 s, ja→en first 1.11 s then 0.06–0.16 s; models are ~117–120 MB
-  downloads (~130 MB installed each).
-- **Storage:** `<data_dir>/translation/` (Argos env paths redirected before
-  import); filesystem metadata status without importing Argos; streamed install
-  with progress/cancel; remove clears Argos caches. Translation path never
-  touches the network or Groq; stanza sentencizer forced to offline mode.
-- **Code separation:** PySide6-free `app/translation/{language_detector.py,
-  translator.py, translation_manager.py}`; UI page + `EngineBridge` forwarding
-  only. Single shared `TTSManager`/`AudioManager` created in `bootstrap` and
-  shared by `Assistant` and `TranslationManager`.
-- **Text-first speech rule:** results are text-only; speech is generated only
-  when the speaker icon is clicked (replay allowed), loading indicator while
-  generating, no overlapping playback, Japanese voice `jf_alpha` (`lang='j'`)
-  and English voice `af_heart` (`lang='a'` verified in the existing worker).
-- **Model management:** status/install/remove UI; missing-model banner next to
-  Translate; errors handled gracefully.
-- **Still to do:** all code, UI, tests, dependency/docs lock updates, real
-  offline verification. Current test baseline remains 110 passing.
+### Stage 3.5 — Offline English ↔ Japanese translation (complete)
+- **Engine:** `argostranslate==1.11.0`, English ↔ Japanese only (Nepali and other scripts rejected explicitly; Kanji-only auto-detect prompts manual 日本語 selection).
+- **Storage & lazy init:** `<data_dir>/translation/` (`argos-data`, `argos-config`, `argos-cache`, `staging`); filesystem metadata status without importing Argos; streamed `.argosmodel` install with progress/cancel and archive cleanup; remove clears Argos caches + GC. Stanza sentencizer forced offline (`DownloadMethod.NONE`) with a deterministic punctuation SBD fallback (`_split_sentences_offline`) when Stanza 1.11.1 cannot load the older checkpoints bundled inside Argos v1.1 packages offline.
+- **Code separation:** PySide6-free `app/translation/{errors.py, language_detector.py, translator.py, translation_manager.py}`; `TranslationPage` + `EngineBridge` forwarding only. Single shared `TTSManager` + `AudioManager` created in `bootstrap` and shared by `Assistant` and `TranslationManager` with cross-feature speech preemption.
+- **Text-first & click-only speech:** results arrive as text with no autoplay; speaker button generates/replays speech (`jf_alpha` / `lang='j'` for Japanese, `af_heart` / `lang='a'` for English), shows loading/playing state, stops when leaving the page, and discards cache on Clear or new translation.
+- **Verification (2026-12-17):** **218 pytest passed** (+108 new tests) + `compileall` clean; real offline verification with both official v1.1 models installed in `%LOCALAPPDATA%\PersonalAI\translation` and network sockets blocked passed (`en→ja` 5.25 s cold, `ja→en` 0.62 s warm; `jf_alpha` 3.65 s audio in 68.33 s cold worker, 0.016 s cache replay; `af_heart` 2.10 s audio in 11.86 s; Groq/Assistant untouched, zero leftover WAVs).
 
 ## Summary
 
@@ -59,12 +42,13 @@ Stage 5, streaming voice pipeline Stage 4.
 
 | Area | State |
 |---|---|
-| Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 `96bfbd5`; identity fix + live-test docs `1c4c4b3`; reply-mode follow-up on top (current HEAD) |
+| Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 `96bfbd5`; identity fix + live-test docs `1c4c4b3`; reply-mode follow-up `2eb5186`; Stage 3.5 WIP `65b18aa`; Stage 3.5 completed on top |
 | `main.py` | Launches the desktop app via `app.interface.main_window.run()` |
-| `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env` |
+| `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env`, `translation_dir` (`<data_dir>/translation`) |
 | `app/core/events.py` | `AssistantState` (10 states), `StateChanged`, `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`, `ErrorOccurred` |
-| `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice turns, `send_text/regenerate(..., speak=False)` spoken typed replies (no mic; Stop/errors handled), `warmup_tts` command, barge-in, errors, mute, restart/stop, warmup, shutdown |
-| `app/core/bootstrap.py` | `create_assistant()` wires real `AudioManager`, `SileroVadModel`, `SpeechToText`, `TTSManager`, `GroqProvider` (loads `.env`, ensures data dirs) |
+| `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice turns, `send_text/regenerate(..., speak=False)` spoken typed replies (no mic; Stop/errors handled), `warmup_tts`, `attach_translation` + `stop_speech_if_active` preemption, barge-in, errors, mute, restart/stop, warmup, shutdown |
+| `app/core/bootstrap.py` | `create_assistant()` wires real `AudioManager`, `SileroVadModel`, `SpeechToText`, `TTSManager`, `GroqProvider`, and attaches `TranslationManager(ArgosTranslator(paths.translation_dir), ...)` sharing `AudioManager` + `TTSManager` |
+| `app/translation/` | PySide6-free offline translation: `errors.py`, `language_detector.py` (en/ja script detection), `translator.py` (`ArgosTranslator`, lazy init, `<data_dir>/translation`, offline SBD fallback, streamed install/cancel/remove), `translation_manager.py` (worker thread, text-first events, click-only speech + replay cache, cross-feature preemption) |
 | `app/ai/prompts.py` | Default system prompt (“You are Personal AI…” — Japanese-first, short replies), `build_messages`, `clean_history` |
 | `app/ai/providers/` | `ChatProvider` ABC + typed `ProviderError`s (`base.py`); `GroqProvider` with env key, `complete()`, error mapping (`groq_provider.py`) |
 | `app/voice/errors.py` | `VoiceError`, `AudioError`, `MicrophoneError`, `PlaybackError`, `SpeechToTextError`, `TTSError`, `TTSCancelled` |
@@ -72,16 +56,17 @@ Stage 5, streaming voice pipeline Stage 4.
 | `app/voice/vad.py` | `VadConfig`, `DetectionSignal`, `SpeechDetector` (threshold 0.5, 0.7 s silence, 0.4 s min speech, 8-chunk pre-roll, reset-safe), `SileroVadModel` |
 | `app/voice/speech_to_text.py` | `SpeechToText` Faster-Whisper singleton (`base`, CPU, int8, beam 1, no VAD filter, no previous-text conditioning), `TranscriptionResult` |
 | `app/voice/text_to_speech.py` | `TTSManager` for persistent worker subprocess: request ids, cooperative cancel, late-file cleanup, crash restart, `shutdown` |
-| `app/voice/tts_worker.py` | Ported Kokoro worker (`KPipeline(lang_code='j')`, `jf_alpha`, speed 1.0, 24 kHz, `split_pattern=r'\n+'`), JSON-line protocol, stdout reserved |
+| `app/voice/tts_worker.py` | Ported Kokoro worker (`KPipeline(lang_code='j')` + lazy `'a'`/`'j'` cache, `jf_alpha`/`af_heart`, speed 1.0, 24 kHz, `split_pattern=r'\n+'`), JSON-line protocol, stdout reserved |
 | `app/voice/audio_manager.py` | `AudioManager` single owner: input open/close/flush/read, `play_file`/`play_audio`, `stop_playback`, `is_playing`, device setters, `close`; `SoundDevicePlayback` |
-| `app/interface/bridge.py` | `EngineBridge(QObject)`: queued signals from events, command forwarding (`send_text`/`regenerate` with `speak`, `warmup_tts`), thread-safe history snapshot |
+| `app/interface/bridge.py` | `EngineBridge(QObject)`: queued signals from Assistant & TranslationManager events, command forwarding (`send_text`/`regenerate` with `speak`, `warmup_tts`, translation/speech/model commands), thread-safe history snapshot |
 | `app/interface/pages/chat_page.py` | Live chat: `send_text`, `regenerate` (with `speak` flag), streaming-ready reply handlers, composer busy through spoken replies (`on_engine_state`), error bubbles (display-only), Stop, Retry, voice utterances in timeline |
 | `app/interface/pages/voice_page.py` | Live states only (preview grid removed), Stop speaking (thinking/generating_speech/speaking), Try again (error/offline), Mute (Ctrl+M), Switch to chat |
-| `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
-| `app/interface/components/` | `ChatComposer` reply-mode toggle “Text only / Text + voice” (default text-only, disabled while busy) with new `volume-2` icon; status texts updated (top bar “Chat & voice live”, sidebar “Local voice · Groq AI” / “v0.1.0 · Stage 3 voice engine”, composer mic tooltip) |
-| `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | Unchanged from Stage 2 (History/Memory/Activity still sample data) |
-| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (33), `test_ui_smoke.py` (34) |
-| `tests/integration/` | `test_ui_engine_integration.py` (6) — real MainWindow + EngineBridge + Assistant worker with fakes |
+| `app/interface/pages/translation_page.py` | Offline `TranslationPage`: Auto-detect/English/日本語 selectors, Swap, char counter + Ctrl+Enter, Clear/Translate, selectable result, Copy with feedback, click-only Speak/replay with loading/playing status, Offline models install/cancel/remove UI |
+| `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; stops translation speech when leaving Translation page; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
+| `app/interface/components/` | `ChatComposer` reply-mode toggle “Text only / Text + voice” (default text-only, disabled while busy) with `volume-2` icon; `Sidebar` entry `"translation"` (`languages` icon, `Ctrl+3`), footer updated to offline translation + `v0.1.0 · Stage 3.5 offline translation`; `TopBar` “Chat & voice live” |
+| `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | `styles.py` adds translation panels/progress/notice QSS; `assets/icons/` now 31 SVGs (+`languages`, `arrow-left-right`, `download`); History/Memory/Activity still sample data |
+| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (34), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (16) |
+| `tests/integration/` | `test_ui_engine_integration.py` (12: 6 chat/voice + 6 translation/preemption) — real MainWindow + EngineBridge + Assistant + TranslationManager with fakes |
 | `.env` | Exists locally (git-ignored, never committed): `GROQ_API_KEY` copied from the prototype after explicit user approval (2026-12-17); only `.env.example` is tracked |
 | Original prototypes | Untouched (read-only references) |
 

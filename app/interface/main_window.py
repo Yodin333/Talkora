@@ -33,15 +33,25 @@ from .pages.chat_page import ChatPage
 from .pages.history_page import HistoryPage
 from .pages.memory_page import MemoryPage
 from .pages.settings_page import SettingsPage
+from .pages.translation_page import TranslationPage
 from .pages.voice_page import VoicePage
 from .themes.manager import ThemeManager
 from .themes.tokens import DEFAULT_THEME, WINDOW_DEFAULT_SIZE, WINDOW_MINIMUM_SIZE
 
-PAGE_KEYS: tuple[str, ...] = ("chat", "voice", "history", "memory", "activity", "settings")
+PAGE_KEYS: tuple[str, ...] = (
+    "chat",
+    "voice",
+    "translation",
+    "history",
+    "memory",
+    "activity",
+    "settings",
+)
 
 PAGE_META: dict[str, tuple[str, str]] = {
     "chat": ("Chat", "Text and voice conversations in one timeline"),
     "voice": ("Voice mode", "Hands-free conversation with interruption"),
+    "translation": ("Translation", "Offline English ↔ Japanese translation and speech"),
     "history": ("Chat history", "Browse, search and manage saved conversations"),
     "memory": ("Memory", "Preferences Personal AI remembers about you"),
     "activity": ("Activity", "Model status, timings and system health"),
@@ -104,6 +114,7 @@ class MainWindow(QMainWindow):
         self._pages: dict[str, QWidget] = {
             "chat": ChatPage(self._theme, self._store, self._bridge, self._stack),
             "voice": VoicePage(self._theme, self._stack),
+            "translation": TranslationPage(self._theme, self._bridge, self._stack),
             "history": HistoryPage(self._theme, self._store, self._stack),
             "memory": MemoryPage(self._theme, self._store, self._stack),
             "activity": ActivityPage(self._theme, self._stack),
@@ -124,6 +135,7 @@ class MainWindow(QMainWindow):
 
         chat: ChatPage = self._pages["chat"]  # type: ignore[assignment]
         voice: VoicePage = self._pages["voice"]  # type: ignore[assignment]
+        translation: TranslationPage = self._pages["translation"]  # type: ignore[assignment]
         history: HistoryPage = self._pages["history"]  # type: ignore[assignment]
         settings: SettingsPage = self._pages["settings"]  # type: ignore[assignment]
 
@@ -148,6 +160,15 @@ class MainWindow(QMainWindow):
         voice.stop_requested.connect(self._bridge.stop_response)
         voice.restart_requested.connect(self._bridge.restart_session)
         voice.mute_changed.connect(self._bridge.set_muted)
+
+        # Translation page <-> engine
+        self._bridge.translation_started.connect(translation.on_translation_started)
+        self._bridge.translation_completed.connect(translation.on_translation_completed)
+        self._bridge.translation_failed.connect(translation.on_translation_failed)
+        self._bridge.translation_speech.connect(translation.on_speech_state)
+        self._bridge.translation_models_changed.connect(translation.on_models_changed)
+        self._bridge.translation_model_progress.connect(translation.on_model_progress)
+        self._bridge.translation_model_operation.connect(translation.on_model_operation)
 
         self._bridge.set_history(chat.history())
 
@@ -192,6 +213,12 @@ class MainWindow(QMainWindow):
                 self._bridge.stop_session()
             if key == "voice":
                 self._bridge.start_session()
+            # Translation speech is click-only and must never keep playing on
+            # another page; the replay cache stays until Clear or a new result.
+            if previous == "translation":
+                self._bridge.stop_translation_speech()
+            if key == "translation" and isinstance(page, TranslationPage):
+                page.refresh_models()
         self._sidebar.set_active(key)
         title, subtitle = PAGE_META[key]
         self._top_bar.set_page(title, subtitle)
@@ -308,6 +335,9 @@ class MainWindow(QMainWindow):
 
     def voice_page(self) -> VoicePage:
         return self._pages["voice"]  # type: ignore[return-value]
+
+    def translation_page(self) -> TranslationPage:
+        return self._pages["translation"]  # type: ignore[return-value]
 
     def history_page(self) -> HistoryPage:
         return self._pages["history"]  # type: ignore[return-value]

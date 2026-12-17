@@ -1073,7 +1073,7 @@ def test_core_and_services_are_pyside6_free():
 
     root = Path(__file__).resolve().parents[2] / "app"
     checked = 0
-    for folder in ("core", "ai", "voice", "storage"):
+    for folder in ("core", "ai", "voice", "storage", "translation"):
         for path in (root / folder).rglob("*.py"):
             checked += 1
             tree = ast.parse(path.read_text(encoding="utf-8"))

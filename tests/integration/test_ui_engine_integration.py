@@ -23,6 +23,7 @@ from app.core.assistant import Assistant
 from app.interface.bridge import EngineBridge
 from app.interface.main_window import MainWindow, configure_application
 from app.interface.themes.manager import ThemeManager
+from app.translation.translation_manager import TranslationManager
 from app.voice.audio_manager import AudioManager
 from app.voice.errors import TTSError
 from tests.unit.test_assistant import (
@@ -36,6 +37,10 @@ from tests.unit.test_assistant import (
     FakeVad,
     wait_until,
 )
+from tests.unit.test_translation_manager import (
+    FakeTranslatorBackend,
+    make_installed_statuses,
+)
 
 
 @pytest.fixture(scope="session")
@@ -48,7 +53,15 @@ def qt_app():
 
 
 class Stack:
-    def __init__(self, qt_app, tmp_path, *, replies, stt_texts=None) -> None:
+    def __init__(
+        self,
+        qt_app,
+        tmp_path,
+        replies=None,
+        stt_texts=None,
+        translate: bool = False,
+        installed_pairs=(("en", "ja"), ("ja", "en")),
+    ) -> None:
         self.mic = FakeMic()
         self.playback = FakePlayback()
         self.audio = AudioManager(microphone_factory=lambda: self.mic, playback=self.playback)
@@ -69,6 +82,21 @@ class Stack:
             interrupted_display_s=0.08,
             poll_interval_s=0.01,
         )
+        self.translator = None
+        self.translation = None
+        if translate:
+            self.translator = FakeTranslatorBackend(
+                statuses=make_installed_statuses(*installed_pairs)
+            )
+            self.translator.responses.update({"Hello": "こんにちは", "こんにちは": "Hello"})
+            self.translation = TranslationManager(
+                translator=self.translator,
+                audio=self.audio,
+                tts=self.tts,
+                stop_other_speech=self.assistant.stop_speech_if_active,
+                poll_interval_s=0.01,
+            )
+            self.assistant.attach_translation(self.translation)
         self.bridge = EngineBridge(self.assistant)
         self.theme = ThemeManager("dark", qt_app)
         self.theme.apply(qt_app)
@@ -344,3 +372,306 @@ def test_voice_barge_in_and_stop_end_to_end_through_ui(make_stack):
     assert stack.pump_until(lambda: voice.state == "listening" and not stack.playback.playing)
     assert stack.mic.active
     assert stack.pump_until(lambda: not stack.tts.paths[1].exists())
+
+
+# ------------------------------------------------------------------ translation
+def _open_translation(stack: Stack):
+    stack.window.show_page("translation", animate=False)
+    QApplication.processEvents()
+    return stack.window.translation_page()
+
+
+def _translate_hello(stack: Stack):
+    page = _open_translation(stack)
+    page._input.setPlainText("Hello")
+    QApplication.processEvents()
+    page._translate_btn.click()
+    assert stack.pump_until(
+        lambda: page.result_text() == "こんにちは" and not page.is_translating()
+    )
+    return page
+
+
+def test_translation_end_to_end_is_text_first_without_groq(make_stack):
+    stack = make_stack(replies=["unused"], translate=True)
+    window = stack.window
+    page = _open_translation(stack)
+
+    page._input.setPlainText("Hello")
+    QApplication.processEvents()
+    assert page._char_count.text() == "5 / 2,000"
+    page._translate_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: page.result_text() == "こんにちは" and not page.is_translating()
+    )
+    assert page._direction_label.text() == "English → 日本語"
+    assert not page._direction_label.isHidden()
+    assert page._result_edit.toPlainText() == "こんにちは"
+    assert page._status_row.isHidden()
+    assert page._speak_btn.isEnabled()
+    assert stack.translator.translate_calls == [("Hello", "en", "ja")]
+    # Translation is independent from Groq and never touches the microphone.
+    assert stack.provider.calls == []
+    assert stack.mic.started == 0
+    # Text-first: the result never auto-speaks.
+    assert stack.tts.calls == []
+    assert stack.playback.played == []
+    assert page.speech_state() == "idle"
+
+    # Opposite direction via auto-detect.
+    page._target_combo.setCurrentIndex(page._target_combo.findData("en"))
+    page._input.setPlainText("こんにちは")
+    QApplication.processEvents()
+    page._translate_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: page.result_text() == "Hello" and not page.is_translating()
+    )
+    assert stack.translator.translate_calls[-1] == ("こんにちは", "ja", "en")
+    assert page._direction_label.text() == "日本語 → English"
+    assert stack.provider.calls == []
+    assert stack.tts.calls == []
+    assert stack.playback.played == []
+    assert window.voice_page().state == "idle"
+
+
+def test_translation_click_speech_shares_worker_and_replays(make_stack):
+    stack = make_stack(translate=True)
+    page = _translate_hello(stack)
+    assert stack.tts.calls == []
+
+    page._speak_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: stack.playback.playing and page.speech_state() == "speaking"
+    )
+    assert stack.tts.calls == [("こんにちは", "jf_alpha", 1.0, "j")]
+    japanese_wav = stack.tts.paths[0]
+    assert japanese_wav.exists()
+    assert stack.playback.played[-1][1] == 24000
+
+    # Natural end -> idle; the WAV stays cached for replay.
+    stack.playback.finish()
+    assert stack.pump_until(
+        lambda: page.speech_state() == "idle" and not stack.playback.playing
+    )
+    assert japanese_wav.exists()
+    assert len(stack.tts.calls) == 1
+
+    # Clicking Speak again replays from cache without touching the worker.
+    stops_before = stack.playback.stops
+    page._speak_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: stack.playback.playing and page.speech_state() == "speaking"
+    )
+    assert len(stack.tts.calls) == 1
+    assert len(stack.playback.played) == 2
+    assert stack.playback.stops == stops_before
+
+    # A new translation stops speech, clears the old cache and stays text-only.
+    page._target_combo.setCurrentIndex(page._target_combo.findData("en"))
+    page._input.setPlainText("こんにちは")
+    QApplication.processEvents()
+    page._translate_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: page.result_text() == "Hello" and not page.is_translating()
+    )
+    assert stack.pump_until(
+        lambda: page.speech_state() == "idle" and not stack.playback.playing
+    )
+    assert stack.playback.stops >= stops_before + 1
+    assert not japanese_wav.exists()
+    assert len(stack.tts.calls) == 1
+    assert len(stack.playback.played) == 2
+
+    # English result uses the English voice profile on click.
+    page._speak_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: len(stack.playback.played) == 3
+        and stack.playback.playing
+        and page.speech_state() == "speaking"
+    )
+    assert stack.tts.calls[-1] == ("Hello", "af_heart", 1.0, "a")
+    assert len(stack.tts.calls) == 2
+    assert stack.provider.calls == []
+
+
+def test_translation_speech_preempts_assistant_spoken_reply(make_stack):
+    stack = make_stack(replies=["声の返事"], translate=True)
+    window = stack.window
+    page = _translate_hello(stack)
+
+    # Switch to chat and start a spoken text reply.
+    window.show_page("chat", animate=False)
+    QApplication.processEvents()
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    QApplication.processEvents()
+    composer.speak_button().click()
+    QApplication.processEvents()
+    assert stack.pump_until(lambda: stack.tts.started)
+    composer._input.setPlainText("話して")
+    composer.send_button().click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: stack.playback.playing
+        and window.voice_page().state == "speaking"
+        and composer.is_busy()
+    )
+    assistant_wav = stack.tts.paths[0]
+    assert assistant_wav.exists()
+    assert stack.tts.calls == [("声の返事", "jf_alpha", 1.0, "j")]
+    assert len(stack.playback.played) == 1
+
+    # Returning to the translation page does not stop the assistant reply;
+    # clicking Speak must stop assistant audio before translation audio starts.
+    window.show_page("translation", animate=False)
+    QApplication.processEvents()
+    page._speak_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: len(stack.playback.played) == 2
+        and stack.playback.playing
+        and page.speech_state() == "speaking"
+        and not composer.is_busy()
+    ), (window.voice_page().state, page.speech_state(), stack.playback.playing)
+    assert stack.playback.stops >= 1
+    assert stack.pump_until(lambda: not assistant_wav.exists())
+    translation_wav = stack.tts.paths[1]
+    assert translation_wav.exists()
+    assert stack.tts.calls == [
+        ("声の返事", "jf_alpha", 1.0, "j"),
+        ("こんにちは", "jf_alpha", 1.0, "j"),
+    ]
+    assert stack.provider.calls and len(stack.provider.calls) == 1
+    assert chat._entries[-1][0].content == "声の返事"
+    assert stack.mic.started == 0
+
+
+def test_assistant_spoken_reply_preempts_translation_speech(make_stack):
+    stack = make_stack(replies=["声の返事"], translate=True)
+    window = stack.window
+    page = _translate_hello(stack)
+
+    page._speak_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: stack.playback.playing and page.speech_state() == "speaking"
+    )
+    translation_wav = stack.tts.paths[0]
+    assert translation_wav.exists()
+
+    # Start a spoken chat reply while translation audio is playing.
+    window.show_page("chat", animate=False)
+    QApplication.processEvents()
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    QApplication.processEvents()
+    composer.speak_button().click()
+    QApplication.processEvents()
+    assert stack.pump_until(lambda: stack.tts.started)
+    composer._input.setPlainText("話して")
+    composer.send_button().click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: len(stack.playback.played) == 2
+        and stack.playback.playing
+        and window.voice_page().state == "speaking"
+    ), (window.voice_page().state, page.speech_state(), stack.playback.playing)
+    assert stack.playback.stops >= 1
+    assert stack.pump_until(lambda: page.speech_state() == "idle")
+    assert stack.tts.calls == [
+        ("こんにちは", "jf_alpha", 1.0, "j"),
+        ("声の返事", "jf_alpha", 1.0, "j"),
+    ]
+    # Stopping translation speech keeps its replay cache.
+    assert translation_wav.exists()
+    assistant_wav = stack.tts.paths[1]
+    assert stack.playback.played[-1][1] == 24000
+
+    # Natural end of the assistant reply deletes its temp WAV; the translation
+    # cache stays and can be replayed without calling the speech worker.
+    stack.playback.finish()
+    assert stack.pump_until(lambda: not composer.is_busy())
+    assert stack.pump_until(lambda: not assistant_wav.exists())
+    assert translation_wav.exists()
+    assert len(stack.provider.calls) == 1
+    assert chat.history()[-1] == {"role": "assistant", "content": "声の返事"}
+
+    window.show_page("translation", animate=False)
+    QApplication.processEvents()
+    page._speak_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: len(stack.playback.played) == 3
+        and stack.playback.playing
+        and page.speech_state() == "speaking"
+    )
+    assert len(stack.tts.calls) == 2
+
+
+def test_leaving_translation_page_stops_speech_but_keeps_cache(make_stack):
+    stack = make_stack(translate=True)
+    window = stack.window
+    page = _translate_hello(stack)
+    page._speak_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: stack.playback.playing and page.speech_state() == "speaking"
+    )
+    wav = stack.tts.paths[0]
+    assert wav.exists()
+
+    # Leaving the page stops translation audio but keeps the replay cache.
+    window.show_page("chat", animate=False)
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: page.speech_state() == "idle" and not stack.playback.playing
+    )
+    assert stack.playback.stops >= 1
+    assert wav.exists()
+    assert page.result_text() == "こんにちは"
+
+    # Clear discards the cache and deletes the cached WAV.
+    page._clear_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(lambda: not wav.exists())
+    assert page.result_text() == ""
+    assert page._input.toPlainText() == ""
+    assert page._status_row.isHidden()
+    assert not page._speak_btn.isEnabled()
+
+
+def test_translation_missing_model_shows_safe_error_without_engine_call(make_stack):
+    stack = make_stack(translate=True, installed_pairs=())
+    page = _open_translation(stack)
+    en_ja = page._model_rows[("en", "ja")]
+    assert en_ja._status_pill.text() == "Not installed"
+
+    page._input.setPlainText("Hello")
+    QApplication.processEvents()
+    page._translate_btn.click()
+    QApplication.processEvents()
+    assert stack.pump_until(
+        lambda: not page.is_translating()
+        and not page._status_row.isHidden()
+        and "not installed" in page._status_label.text()
+    )
+    assert "English → 日本語" in page._status_label.text()
+    assert "Offline models" in page._status_label.text()
+    assert page._status_label.property("notice") == "error"
+    assert page.result_text() == ""
+    assert not page._speak_btn.isEnabled()
+    assert page._input.isEnabled()
+    assert page._translate_btn.isEnabled()
+    assert stack.translator.translate_calls == []
+    assert stack.tts.calls == []
+    assert stack.playback.played == []
+    assert stack.provider.calls == []
+    assert en_ja._status_pill.text() == "Not installed"

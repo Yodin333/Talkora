@@ -6,6 +6,40 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-17 (Stage 3.5 — Offline English ↔ Japanese translation)
+
+- Added a dedicated **Translation** workspace page (`app/interface/pages/translation_page.py`,
+  sidebar entry + `Ctrl+3` shortcut, 3 new SVG icons `languages`,
+  `arrow-left-right`, `download`, and dark/light QSS styling) for offline
+  English ↔ Japanese translation without touching Groq or conversation history.
+- Added the PySide6-free translation package (`app/translation/`):
+  - `language_detector.py`: Unicode script detection for English and Japanese;
+    explicit user-safe errors for unsupported languages (including Nepali) and
+    ambiguous kanji-only text (suggests manual 日本語 selection).
+  - `translator.py`: lazy `argostranslate==1.11.0` wrapper storing all data
+    under `%LOCALAPPDATA%\PersonalAI\translation`, filesystem-only model status
+    checks, streamed `.argosmodel` install with progress/cancel, safe removal,
+    and an offline Stanza patch (`DownloadMethod.NONE`) with a deterministic
+    punctuation sentence splitter fallback (`_split_sentences_offline`).
+  - `translation_manager.py`: bounded-queue worker thread delivering text-first
+    results (`TranslationStarted`/`TranslationCompleted`/`TranslationFailed`),
+    click-only speech (`jf_alpha` `lang='j'` for Japanese, `af_heart` `lang='a'`
+    for English) with a replay WAV cache, model install/cancel/remove events,
+    and clean shutdown that preserves shared resources.
+- Shared the single `AudioManager` and persistent Kokoro `TTSManager` between
+  `Assistant` and `TranslationManager` via `app/core/bootstrap.py`, with
+  cross-feature speech preemption so chat/voice and translation audio never
+  overlap; wired translation commands/signals through `EngineBridge` and
+  `MainWindow` (leaving the Translation page stops playback while keeping the
+  replay cache; Clear discards it).
+- Pinned `argostranslate==1.11.0` (+ 5 transitive dependencies) in
+  `requirements.txt` and `requirements.lock.txt` (D-025).
+- Added 108 new automated tests (`test_translation_language_detector.py`,
+  `test_translation_translator.py`, `test_translation_manager.py`,
+  `test_ui_translation.py`, plus Assistant preemption and UI↔engine integration
+  tests; **218 passed** total) and verified real offline `en↔ja` translation
+  and click-only Kokoro speech with network sockets blocked.
+
 ### Added — 2026-12-17 (Text-only vs Text + voice reply mode)
 
 - Added a reply-mode toggle to the chat composer: **Text only** (default) or
