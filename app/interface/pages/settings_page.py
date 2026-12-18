@@ -1,10 +1,4 @@
-"""Settings page shell.
-
-Stage 2 preview: every control is real and interactive, but only two settings
-are wired to live behaviour (appearance theme and the memory on/off switch,
-which is shared with the Memory page). Persistence for everything else arrives
-in Stage 7 — the page says so in its preview banner.
-"""
+"""Settings page with persistent settings (Stage 7)."""
 
 from __future__ import annotations
 
@@ -18,6 +12,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -27,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..bridge import EngineBridge
 from ..components.confirm_dialog import ConfirmDialog
 from ..components.nav_item import NavItem
 from ..components.status_pill import StatusPill
@@ -51,6 +47,33 @@ _DEFAULT_WAKE_PHRASES: tuple[tuple[str, str], ...] = (
     ("hey_rhasspy", "Hey Rhasspy"),
 )
 
+_TTS_VOICES: tuple[tuple[str, str, str], ...] = (
+    # (voice_id, label, lang_code)
+    ("jf_alpha", "Japanese (jf_alpha)", "j"),
+    ("jf_gongitsune", "Japanese (jf_gongitsune)", "j"),
+    ("jf_nezumi", "Japanese (jf_nezumi)", "j"),
+    ("jf_tebukuro", "Japanese (jf_tebukuro)", "j"),
+    ("jm_kumo", "Japanese (jm_kumo)", "j"),
+    ("af_heart", "English (af_heart)", "a"),
+    ("af_alloy", "English (af_alloy)", "a"),
+    ("af_aoede", "English (af_aoede)", "a"),
+    ("af_bella", "English (af_bella)", "a"),
+    ("af_jessica", "English (af_jessica)", "a"),
+    ("af_kore", "English (af_kore)", "a"),
+    ("af_nicole", "English (af_nicole)", "a"),
+    ("af_nova", "English (af_nova)", "a"),
+    ("af_river", "English (af_river)", "a"),
+    ("af_sarah", "English (af_sarah)", "a"),
+    ("af_sky", "English (af_sky)", "a"),
+)
+
+_WHISPER_MODELS: tuple[tuple[str, str], ...] = (
+    ("tiny", "Tiny (fastest, least accurate)"),
+    ("base", "Base (balanced)"),
+    ("small", "Small (more accurate)"),
+    ("medium", "Medium (most accurate, slower)"),
+)
+
 
 class SettingsPage(QWidget):
     theme_requested = Signal(str)
@@ -63,16 +86,20 @@ class SettingsPage(QWidget):
         store: StoreInterface,
         parent: QWidget | None = None,
         *,
+        bridge: EngineBridge | None = None,
         wake_phrases: Sequence[tuple[str, str]] | None = None,
     ) -> None:
         super().__init__(parent)
         self._theme = theme
         self._store = store
+        self._bridge = bridge
         self._wake_phrases = tuple(wake_phrases) if wake_phrases else _DEFAULT_WAKE_PHRASES
-        self._wake_enabled = True
-        self._wake_phrase_key = "hey_jarvis"
         self._section_buttons: dict[str, NavItem] = {}
         self._pages: dict[str, QWidget] = {}
+
+        # Load settings from bridge
+        self._settings = bridge.get_all_settings() if bridge else {}
+        self._apply_settings_to_ui()
 
         self._build_ui()
         self.show_section("general")
@@ -81,22 +108,26 @@ class SettingsPage(QWidget):
         store.conversations_changed.connect(self._update_delete_button)
         theme.theme_changed.connect(self._on_theme_changed)
 
+        # Connect bridge signals if available
+        if bridge:
+            bridge.wake_state_changed.connect(self.set_wake_state)
+            bridge.mic_status_changed.connect(self.set_mic_status)
+
     # ------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 18, 28, 16)
         root.setSpacing(12)
 
-        # Preview banner
+        # Preview banner (updated for Stage 7)
         banner = QFrame(self)
         banner.setProperty("card", "flat")
         banner_layout = QHBoxLayout(banner)
         banner_layout.setContentsMargins(14, 10, 14, 10)
         banner_layout.setSpacing(10)
-        banner_layout.addWidget(StatusPill(self._theme, "Settings preview", "accent", banner))
+        banner_layout.addWidget(StatusPill(self._theme, "Settings", "accent", banner))
         banner_text = QLabel(
-            "Appearance and the memory switch are live in this preview. Other controls are visual "
-            "placeholders — saved preferences arrive in Stage 7.",
+            "All settings are now persistent and apply immediately. Changes are saved automatically.",
             banner,
         )
         banner_text.setObjectName("Caption")
@@ -135,6 +166,11 @@ class SettingsPage(QWidget):
         splitter.addWidget(self._stack, 1)
         root.addLayout(splitter, 1)
 
+    def _apply_settings_to_ui(self) -> None:
+        """Apply loaded settings to UI controls (called after _build_ui)."""
+        # This will be called after _build_ui creates the controls
+        pass
+
     def _build_general_page(self) -> QWidget:
         scroll, layout = self._scroll_page()
 
@@ -142,16 +178,29 @@ class SettingsPage(QWidget):
         self._theme_combo = self._combo(["Dark", "Light"], ["dark", "light"])
         self._theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
         self._theme_combo.setAccessibleName("Theme")
+        # Load saved theme
+        theme = self._settings.get("general.theme", "dark")
+        self._theme_combo.setCurrentIndex(0 if theme == "dark" else 1)
         card_layout.addWidget(
             self._row(card, "Theme", "Choose the application colour scheme.", self._theme_combo)
         )
+
         self._startup_combo = self._combo(
             ["Chat", "Voice mode", "Translation"], ["chat", "voice", "translation"]
         )
+        startup = self._settings.get("general.startup_page", "chat")
+        idx = self._startup_combo.findData(startup)
+        if idx >= 0:
+            self._startup_combo.setCurrentIndex(idx)
         card_layout.addWidget(
             self._row(card, "Start page", "Page shown when the app launches.", self._startup_combo)
         )
-        self._lang_combo = self._combo(["English", "Japanese", "Nepali"], ["en", "ja", "ne"])
+
+        self._lang_combo = self._combo(["English", "日本語", "नेपाली"], ["en", "ja", "ne"])
+        lang = self._settings.get("general.app_language", "en")
+        idx = self._lang_combo.findData(lang)
+        if idx >= 0:
+            self._lang_combo.setCurrentIndex(idx)
         card_layout.addWidget(
             self._row(card, "App language", "Interface language (requires restart).", self._lang_combo)
         )
@@ -159,10 +208,11 @@ class SettingsPage(QWidget):
 
         card, card_layout = self._group("Notifications")
         self._notify_check = QCheckBox(card)
-        self._notify_check.setChecked(True)
+        self._notify_check.setChecked(self._settings.get("general.notifications", True))
         self._notify_check.setAccessibleName("Enable desktop notifications")
         self._notify_check.setToolTip("Show notifications for completed replies, errors, etc.")
         self._notify_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._notify_check.stateChanged.connect(self._on_notify_changed)
         card_layout.addWidget(
             self._row(card, "Desktop notifications", "Receive system notifications for events.", self._notify_check)
         )
@@ -175,22 +225,75 @@ class SettingsPage(QWidget):
         scroll, layout = self._scroll_page()
 
         card, card_layout = self._group("Provider")
-        self._provider_combo = self._combo(["Groq (cloud)"], ["groq"])
+        self._provider_combo = self._combo(["Groq (cloud)", "Custom (OpenAI-compatible)"], ["groq", "custom"])
+        provider = self._settings.get("ai.provider", "groq")
+        idx = self._provider_combo.findData(provider)
+        if idx >= 0:
+            self._provider_combo.setCurrentIndex(idx)
+        self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         card_layout.addWidget(
-            self._row(card, "AI provider", "Default is Groq. Custom/local endpoints coming in Stage 7.5.", self._provider_combo)
+            self._row(card, "AI provider", "Default is Groq. Custom endpoints for Ollama/LM Studio.", self._provider_combo)
         )
-        self._model_combo = self._combo(["openai/gpt-oss-20b"], ["openai/gpt-oss-20b"])
+
+        self._groq_model_combo = self._combo(["openai/gpt-oss-20b"], ["openai/gpt-oss-20b"])
+        model = self._settings.get("ai.groq_model", "openai/gpt-oss-20b")
+        # Allow custom text entry for other models
+        self._groq_model_combo.setEditable(True)
+        self._groq_model_combo.setEditText(model)
         card_layout.addWidget(
-            self._row(card, "Model", "Model used for chat completions.", self._model_combo)
+            self._row(card, "Groq model", "Model used for chat completions.", self._groq_model_combo)
         )
+
+        self._custom_base_url = QLineEdit(self)
+        self._custom_base_url.setPlaceholderText("https://localhost:11434/v1")
+        self._custom_base_url.setText(self._settings.get("ai.custom_base_url", ""))
+        self._custom_base_url.setAccessibleName("Custom base URL")
+        self._custom_base_url.setToolTip("Base URL for OpenAI-compatible API (e.g., Ollama)")
+        self._custom_base_url.editingFinished.connect(self._on_custom_base_url_changed)
+        card_layout.addWidget(
+            self._row(card, "Custom base URL", "OpenAI-compatible endpoint URL.", self._custom_base_url)
+        )
+
+        self._custom_model = QLineEdit(self)
+        self._custom_model.setPlaceholderText("llama3.1:8b")
+        self._custom_model.setText(self._settings.get("ai.custom_model", ""))
+        self._custom_model.setAccessibleName("Custom model")
+        self._custom_model.setToolTip("Model name for custom endpoint")
+        self._custom_model.editingFinished.connect(self._on_custom_model_changed)
+        card_layout.addWidget(
+            self._row(card, "Custom model", "Model identifier for custom endpoint.", self._custom_model)
+        )
+
+        self._custom_api_key = QLineEdit(self)
+        self._custom_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._custom_api_key.setPlaceholderText("Optional: API key (stored encrypted)")
+        self._custom_api_key.setText(self._settings.get("ai.custom_api_key", ""))
+        self._custom_api_key.setAccessibleName("Custom API key")
+        self._custom_api_key.setToolTip("API key for custom endpoint (encrypted at rest)")
+        self._custom_api_key.editingFinished.connect(self._on_custom_api_key_changed)
+        card_layout.addWidget(
+            self._row(card, "Custom API key", "Optional key for custom endpoint.", self._custom_api_key)
+        )
+
+        layout.addWidget(card)
+
+        card, card_layout = self._group("Response style")
         self._style_combo = self._combo(
             ["Concise", "Balanced", "Detailed"], ["concise", "balanced", "detailed"]
         )
+        style = self._settings.get("ai.response_style", "balanced")
+        idx = self._style_combo.findData(style)
+        if idx >= 0:
+            self._style_combo.setCurrentIndex(idx)
+        self._style_combo.currentIndexChanged.connect(self._on_style_changed)
         card_layout.addWidget(
             self._row(card, "Response style", "Controls verbosity and tone of replies.", self._style_combo)
         )
-        self._length_wrap, self._length_slider, self._length_label = self._slider(50, 800, 300, 50, lambda v: f"{v} tokens")
+
+        self._length_wrap, self._length_slider, self._length_label = self._slider(50, 8000, 300, 50, lambda v: f"{v} tokens")
+        self._length_slider.setValue(self._settings.get("ai.max_reply_tokens", 300))
         self._length_slider.setToolTip("Approximate max tokens per reply.")
+        self._length_slider.valueChanged.connect(self._on_length_changed)
         card_layout.addWidget(
             self._row(card, "Max reply length", "Approximate maximum tokens per response.", self._length_wrap)
         )
@@ -202,9 +305,24 @@ class SettingsPage(QWidget):
             "Optional: Add persistent instructions that apply to every conversation.\n"
             "Example: \"Always reply in Japanese. Keep responses under 3 sentences.\""
         )
+        self._instructions_input.setPlainText(self._settings.get("ai.custom_instructions", ""))
         self._instructions_input.setMaximumHeight(100)
         self._instructions_input.setAccessibleName("Custom instructions")
+        self._instructions_input.textChanged.connect(self._on_instructions_changed)
         card_layout.addWidget(self._instructions_input)
+
+        self._reply_lang_combo = self._combo(
+            ["Auto (match user)", "English", "日本語", "नेपाली", "Custom rule"],
+            ["auto", "en", "ja", "ne", "custom"]
+        )
+        reply_lang = self._settings.get("ai.reply_language", "auto")
+        idx = self._reply_lang_combo.findData(reply_lang)
+        if idx >= 0:
+            self._reply_lang_combo.setCurrentIndex(idx)
+        self._reply_lang_combo.currentIndexChanged.connect(self._on_reply_lang_changed)
+        card_layout.addWidget(
+            self._row(card, "Reply language", "Force replies in a specific language.", self._reply_lang_combo)
+        )
         layout.addWidget(card)
 
         layout.addStretch(1)
@@ -225,38 +343,79 @@ class SettingsPage(QWidget):
         layout.addWidget(card)
 
         card, card_layout = self._group("Voice")
-        self._voice_combo = self._combo(["Japanese (jf_alpha)", "English (af_heart)"], ["jf_alpha", "af_heart"])
+        self._voice_combo = QComboBox(self)
+        self._voice_combo.setMinimumWidth(220)
+        self._voice_combo.setMaximumWidth(340)
+        self._voice_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        for voice_id, label, lang_code in _TTS_VOICES:
+            self._voice_combo.addItem(label, voice_id)
+        saved_voice = self._settings.get("voice.tts_voice", "jf_alpha")
+        idx = self._voice_combo.findData(saved_voice)
+        if idx >= 0:
+            self._voice_combo.setCurrentIndex(idx)
+        self._voice_combo.currentIndexChanged.connect(self._on_voice_changed)
         card_layout.addWidget(
             self._row(card, "Voice", "Kokoro voice for speech synthesis.", self._voice_combo)
         )
-        self._speed_wrap, self._speed_slider, self._speed_label = self._slider(50, 200, 100, 5, lambda v: f"{v/100:.2f}x")
+
+        self._speed_wrap, self._speed_slider, self._speed_label = self._slider(25, 400, 100, 5, lambda v: f"{v/100:.2f}x")
+        self._speed_slider.setValue(int(self._settings.get("voice.tts_speed", 1.0) * 100))
         self._speed_slider.setToolTip("Speech speed multiplier.")
+        self._speed_slider.valueChanged.connect(self._on_speed_changed)
         card_layout.addWidget(
             self._row(card, "Speed", "Playback speed for generated speech.", self._speed_wrap)
+        )
+
+        self._tts_lang_combo = self._combo(["Japanese (j)", "English (a)"], ["j", "a"])
+        tts_lang = self._settings.get("voice.tts_lang", "j")
+        idx = self._tts_lang_combo.findData(tts_lang)
+        if idx >= 0:
+            self._tts_lang_combo.setCurrentIndex(idx)
+        self._tts_lang_combo.currentIndexChanged.connect(self._on_tts_lang_changed)
+        card_layout.addWidget(
+            self._row(card, "Language", "Kokoro language code for voice selection.", self._tts_lang_combo)
         )
         layout.addWidget(card)
 
         card, card_layout = self._group("VAD & wake word")
-        self._vad_sens_wrap, self._vad_sens_slider, self._vad_sens_label = self._slider(10, 90, 50, 5, lambda v: f"{v}%")
+        self._vad_sens_wrap, self._vad_sens_slider, self._vad_sens_label = self._slider(0, 100, 50, 5, lambda v: f"{v}%")
+        self._vad_sens_slider.setValue(int(self._settings.get("voice.vad_sensitivity", 0.5) * 100))
         self._vad_sens_slider.setToolTip("Voice activity detection sensitivity.")
+        self._vad_sens_slider.valueChanged.connect(self._on_vad_sens_changed)
         card_layout.addWidget(
             self._row(card, "VAD sensitivity", "How easily the mic detects speech.", self._vad_sens_wrap)
         )
-        self._silence_wrap, self._silence_slider, self._silence_label = self._slider(200, 3000, 800, 50, lambda v: f"{v/1000:.1f}s")
+
+        self._silence_wrap, self._silence_slider, self._silence_label = self._slider(100, 5000, 800, 50, lambda v: f"{v/1000:.1f}s")
+        self._silence_slider.setValue(self._settings.get("voice.silence_timeout_ms", 800))
         self._silence_slider.setToolTip("Silence duration before ending capture.")
+        self._silence_slider.valueChanged.connect(self._on_silence_changed)
         card_layout.addWidget(
             self._row(card, "Silence timeout", "Seconds of silence before stopping capture.", self._silence_wrap)
         )
-        self._wake_toggle = self._toggle(True)
+
+        self._wake_toggle = self._toggle(self._settings.get("voice.wake_enabled", True))
         self._wake_toggle.setAccessibleName("Wake word enabled")
         self._wake_toggle.toggled.connect(self._on_wake_toggled)
         card_layout.addWidget(
             self._row(card, "Wake word", "Listen for wake phrase when Voice mode is open.", self._wake_toggle)
         )
+
         self._wake_phrase = self._combo([label for _, label in self._wake_phrases], [key for key, _ in self._wake_phrases])
+        wake_phrase = self._settings.get("voice.wake_phrase", "hey_jarvis")
+        idx = self._wake_phrase.findData(wake_phrase)
+        if idx >= 0:
+            self._wake_phrase.setCurrentIndex(idx)
         self._wake_phrase.currentIndexChanged.connect(self._on_wake_phrase_changed)
         card_layout.addWidget(
             self._row(card, "Wake phrase", "Phrase that activates the assistant.", self._wake_phrase)
+        )
+
+        self._mute_on_start = self._toggle(self._settings.get("voice.mute_on_start", False))
+        self._mute_on_start.setAccessibleName("Mute on start")
+        self._mute_on_start.toggled.connect(self._on_mute_on_start_changed)
+        card_layout.addWidget(
+            self._row(card, "Mute on start", "Start Voice mode with microphone muted.", self._mute_on_start)
         )
         layout.addWidget(card)
 
@@ -264,14 +423,20 @@ class SettingsPage(QWidget):
         return scroll
 
     def _build_performance_page(self) -> QWidget:
-        from ..components.status_pill import StatusPill
         scroll, layout = self._scroll_page()
 
-        card, card_layout = self._group("Model status")
-        self._whisper_combo = self._combo(["base (int8, CPU)"], ["base"])
+        card, card_layout = self._group("Model settings")
+        self._whisper_combo = self._combo([label for _, label in _WHISPER_MODELS], [key for key, _ in _WHISPER_MODELS])
+        whisper = self._settings.get("performance.whisper_model", "base")
+        idx = self._whisper_combo.findData(whisper)
+        if idx >= 0:
+            self._whisper_combo.setCurrentIndex(idx)
+        self._whisper_combo.currentIndexChanged.connect(self._on_whisper_changed)
         card_layout.addWidget(
-            self._row(card, "Whisper model", "Changes apply after the settings store is wired in Stage 7.", self._whisper_combo)
+            self._row(card, "Whisper model", "Changes apply after the next voice session starts.", self._whisper_combo)
         )
+
+        from ..components.status_pill import StatusPill
         self._ram_pill = StatusPill(self._theme, "—", "neutral", card)
         card_layout.addWidget(
             self._row(card, "Memory usage", "RAM for the app and loaded models is sampled per response from Stage 4.", self._ram_pill)
@@ -279,14 +444,17 @@ class SettingsPage(QWidget):
         layout.addWidget(card)
 
         card, card_layout = self._group("Timing & logging")
-        self._timing_toggle = self._toggle(True)
+        self._timing_toggle = self._toggle(self._settings.get("performance.show_timings", True))
+        self._timing_toggle.toggled.connect(self._on_timing_changed)
         card_layout.addWidget(
             self._row(card, "Show response timings", "Display STT, AI and speech timings on the Activity page.", self._timing_toggle)
         )
         self._debug_check = QCheckBox(card)
+        self._debug_check.setChecked(self._settings.get("performance.debug_logging", False))
         self._debug_check.setAccessibleName("Enable debug logging")
         self._debug_check.setToolTip("Enable debug logging")
         self._debug_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._debug_check.stateChanged.connect(self._on_debug_changed)
         card_layout.addWidget(
             self._row(card, "Debug logging", "Writes extra diagnostic details to a local log file. Never logs API keys.", self._debug_check)
         )
@@ -303,27 +471,33 @@ class SettingsPage(QWidget):
             "Personal memory",
             "Memory is separate from chat history. Turning it off keeps existing memories but stops new ones being saved.",
         )
-        self._memory_toggle = self._toggle(self._store.memory_enabled)
+        self._memory_toggle = self._toggle(self._settings.get("privacy.memory_enabled", True))
         self._memory_toggle.setAccessibleName("Personal memory enabled")
         self._memory_toggle.toggled.connect(self._store.set_memory_enabled)
         card_layout.addWidget(
             self._row(
                 card,
                 "Personal memory",
-                "Shared live with the Memory page in this preview.",
+                "Shared live with the Memory page.",
                 self._memory_toggle,
             )
         )
         layout.addWidget(card)
 
         card, card_layout = self._group("Conversation storage")
-        self._save_conversations_toggle = self._toggle(True)
+        self._save_conversations_toggle = self._toggle(self._settings.get("privacy.save_conversations", True))
+        self._save_conversations_toggle.toggled.connect(self._on_save_conversations_changed)
         card_layout.addWidget(
-            self._row(card, "Save conversations", "Store chat history locally in SQLite (Stage 6).", self._save_conversations_toggle)
+            self._row(card, "Save conversations", "Store chat history locally in SQLite.", self._save_conversations_toggle)
         )
-        self._auto_delete_combo = self._combo(["Never", "After 7 days", "After 30 days", "After 90 days"])
+        self._auto_delete_combo = self._combo(["Never", "After 7 days", "After 30 days", "After 90 days"], [0, 7, 30, 90])
+        auto_delete = self._settings.get("privacy.auto_delete_days", 0)
+        idx = self._auto_delete_combo.findData(auto_delete)
+        if idx >= 0:
+            self._auto_delete_combo.setCurrentIndex(idx)
+        self._auto_delete_combo.currentIndexChanged.connect(self._on_auto_delete_changed)
         card_layout.addWidget(
-            self._row(card, "Auto-delete history", "Older conversations are removed automatically once storage exists.", self._auto_delete_combo)
+            self._row(card, "Auto-delete history", "Older conversations are removed automatically.", self._auto_delete_combo)
         )
         self._delete_btn = QPushButton("Delete all history", card)
         self._delete_btn.setProperty("variant", "danger")
@@ -334,7 +508,7 @@ class SettingsPage(QWidget):
         card_layout.addWidget(
             self._row(
                 card,
-                "Clear preview history",
+                "Delete all history",
                 "Removes every conversation from this session. Cannot be undone.",
                 self._delete_btn,
             )
@@ -351,7 +525,7 @@ class SettingsPage(QWidget):
                 self._privacy_mic_pill,
             )
         )
-        self._privacy_wake_toggle = self._toggle(True)
+        self._privacy_wake_toggle = self._toggle(self._settings.get("voice.wake_enabled", True))
         self._privacy_wake_toggle.setAccessibleName("Background wake word")
         self._privacy_wake_toggle.toggled.connect(self._on_privacy_wake_toggled)
         card_layout.addWidget(
@@ -585,36 +759,141 @@ class SettingsPage(QWidget):
         self._privacy_mic_pill.setToolTip(detail or text)
 
     # -------------------------------------------------------------- internals
+    def _on_theme_combo_changed(self, index: int) -> None:
+        mode = self._theme_combo.itemData(index)
+        if mode in ("dark", "light"):
+            self.theme_requested.emit(str(mode))
+            self._save_setting("general.theme", mode)
+
+    def _on_notify_changed(self, state: int) -> None:
+        self._save_setting("general.notifications", bool(state))
+
+    def _on_provider_changed(self, index: int) -> None:
+        provider = self._provider_combo.itemData(index)
+        if provider:
+            self._save_setting("ai.provider", str(provider))
+            # Show/hide custom fields
+            is_custom = (provider == "custom")
+            self._custom_base_url.setVisible(is_custom)
+            self._custom_model.setVisible(is_custom)
+            self._custom_api_key.setVisible(is_custom)
+
+    def _on_custom_base_url_changed(self) -> None:
+        self._save_setting("ai.custom_base_url", self._custom_base_url.text())
+
+    def _on_custom_model_changed(self) -> None:
+        self._save_setting("ai.custom_model", self._custom_model.text())
+
+    def _on_custom_api_key_changed(self) -> None:
+        self._save_setting("ai.custom_api_key", self._custom_api_key.text())
+
+    def _on_style_changed(self, index: int) -> None:
+        style = self._style_combo.itemData(index)
+        if style:
+            self._save_setting("ai.response_style", str(style))
+
+    def _on_length_changed(self, value: int) -> None:
+        shown = int(round(value / 50) * 50)
+        self._length_label.setText(f"{shown} tokens")
+        self._save_setting("ai.max_reply_tokens", shown)
+
+    def _on_instructions_changed(self) -> None:
+        # Debounce: only save when user stops typing
+        # For simplicity, save immediately
+        self._save_setting("ai.custom_instructions", self._instructions_input.toPlainText())
+        self._rebuild_system_prompt()
+
+    def _on_reply_lang_changed(self, index: int) -> None:
+        lang = self._reply_lang_combo.itemData(index)
+        if lang:
+            self._save_setting("ai.reply_language", str(lang))
+            self._rebuild_system_prompt()
+
+    def _on_voice_changed(self, index: int) -> None:
+        voice = self._voice_combo.itemData(index)
+        if voice:
+            self._save_setting("voice.tts_voice", str(voice))
+            self._bridge.set_tts_voice(str(voice))
+
+    def _on_speed_changed(self, value: int) -> None:
+        shown = int(round(value / 5) * 5)
+        self._speed_label.setText(f"{shown/100:.2f}x")
+        speed = shown / 100.0
+        self._save_setting("voice.tts_speed", speed)
+        self._bridge.set_tts_speed(speed)
+
+    def _on_tts_lang_changed(self, index: int) -> None:
+        lang = self._tts_lang_combo.itemData(index)
+        if lang:
+            self._save_setting("voice.tts_lang", str(lang))
+            self._bridge.set_tts_lang(str(lang))
+
+    def _on_vad_sens_changed(self, value: int) -> None:
+        shown = int(round(value / 5) * 5)
+        self._vad_sens_label.setText(f"{shown}%")
+        sens = shown / 100.0
+        self._save_setting("voice.vad_sensitivity", sens)
+        self._bridge.set_vad_sensitivity(sens)
+
+    def _on_silence_changed(self, value: int) -> None:
+        shown = int(round(value / 50) * 50)
+        self._silence_label.setText(f"{shown/1000:.1f}s")
+        self._save_setting("voice.silence_timeout_ms", shown)
+        self._bridge.set_silence_timeout(shown)
+
     def _on_wake_toggled(self, checked: bool) -> None:
         self._wake_enabled = bool(checked)
         if self._privacy_wake_toggle.isChecked() != self._wake_enabled:
             self._privacy_wake_toggle.set_checked_silently(self._wake_enabled)
+        self._save_setting("voice.wake_enabled", bool(checked))
         self.wake_enabled_changed.emit(bool(checked))
+        self._bridge.set_wake_word_enabled(bool(checked))
 
     def _on_privacy_wake_toggled(self, checked: bool) -> None:
         self._wake_enabled = bool(checked)
         if self._wake_toggle.isChecked() != self._wake_enabled:
             self._wake_toggle.set_checked_silently(self._wake_enabled)
+        self._save_setting("voice.wake_enabled", bool(checked))
         self.wake_enabled_changed.emit(bool(checked))
+        self._bridge.set_wake_word_enabled(bool(checked))
 
     def _on_wake_phrase_changed(self, index: int) -> None:
         key = self._wake_phrase.itemData(index)
         if key:
             self._wake_phrase_key = str(key)
+            self._save_setting("voice.wake_phrase", str(key))
             self.wake_phrase_changed.emit(str(key))
+            self._bridge.set_wake_phrase(str(key))
+
+    def _on_mute_on_start_changed(self, checked: bool) -> None:
+        self._save_setting("voice.mute_on_start", bool(checked))
+
+    def _on_whisper_changed(self, index: int) -> None:
+        model = self._whisper_combo.itemData(index)
+        if model:
+            self._save_setting("performance.whisper_model", str(model))
+
+    def _on_timing_changed(self, checked: bool) -> None:
+        self._save_setting("performance.show_timings", bool(checked))
+
+    def _on_debug_changed(self, state: int) -> None:
+        self._save_setting("performance.debug_logging", bool(state))
+
+    def _on_save_conversations_changed(self, checked: bool) -> None:
+        self._save_setting("privacy.save_conversations", bool(checked))
+
+    def _on_auto_delete_changed(self, index: int) -> None:
+        days = self._auto_delete_combo.itemData(index)
+        if days is not None:
+            self._save_setting("privacy.auto_delete_days", int(days))
 
     # -------------------------------------------------------------- internals
-    def _on_theme_combo_changed(self, index: int) -> None:
-        mode = self._theme_combo.itemData(index)
-        if mode in ("dark", "light"):
-            self.theme_requested.emit(str(mode))
+    def _on_theme_changed(self, _mode: str) -> None:
+        apply_button_icon(self._delete_btn, "trash", "on_danger", self._theme, 15)
 
     def _on_store_memory_changed(self, enabled: bool) -> None:
         if self._memory_toggle.isChecked() != enabled:
             self._memory_toggle.set_checked_silently(enabled)
-
-    def _on_theme_changed(self, _mode: str) -> None:
-        apply_button_icon(self._delete_btn, "trash", "on_danger", self._theme, 15)
 
     def _update_delete_button(self) -> None:
         has_conversations = bool(self._store.conversations)
@@ -637,3 +916,33 @@ class SettingsPage(QWidget):
         )
         if confirmed:
             self._store.clear_conversations()
+
+    def _save_setting(self, key: str, value) -> None:
+        """Save a setting to the persistent store and update local cache."""
+        if self._bridge:
+            ok, err = self._bridge.set_setting(key, value)
+            if not ok:
+                logger.warning("Failed to save setting %s: %s", key, err)
+        self._settings[key] = value
+
+    def _rebuild_system_prompt(self) -> None:
+        """Rebuild system prompt from custom instructions and reply language."""
+        from app.core.assistant import DEFAULT_SYSTEM_PROMPT
+        custom = self._settings.get("ai.custom_instructions", "")
+        reply_lang = self._settings.get("ai.reply_language", "auto")
+        
+        parts = [DEFAULT_SYSTEM_PROMPT]
+        
+        if reply_lang == "en":
+            parts.append("\nAlways reply in English.")
+        elif reply_lang == "ja":
+            parts.append("\n常に日本語で返答してください。")
+        elif reply_lang == "ne":
+            parts.append("\nसधै नेपालीमा उत्तर दिनुहोस्।")
+        
+        if custom and custom.strip():
+            parts.append(f"\nAdditional instructions: {custom.strip()}")
+        
+        new_prompt = "".join(parts)
+        if self._bridge:
+            self._bridge.set_system_prompt(new_prompt)

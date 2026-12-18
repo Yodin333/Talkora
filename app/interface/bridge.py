@@ -7,6 +7,7 @@ owns the conversation history snapshot the engine reads for voice turns
 (thread-safe, so the worker can take a snapshot at any time).
 
 Stage 6: Exposes HistoryStore and MemoryStore for persistent storage access.
+Stage 7: Exposes SettingsStore for persistent settings access.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from app.core.events import (
     WakeStateChanged,
     WakeWordDetected,
 )
+from app.core.settings import SettingsStore
 from app.storage import HistoryStore, MemoryStore
 from app.voice.wake_word import wake_phrase_choices
 from app.translation.language_detector import LANGUAGES, SUPPORTED_PAIRS
@@ -78,6 +80,8 @@ class EngineBridge(QObject):
         # Stage 6: History and Memory stores (attached by bootstrap)
         self._history_store: HistoryStore | None = getattr(assistant, "_history_store", None)
         self._memory_store: MemoryStore | None = getattr(assistant, "_memory_store", None)
+        # Stage 7: Settings store (attached by bootstrap)
+        self._settings_store: SettingsStore | None = getattr(assistant, "_settings_store", None)
 
         assistant.add_listener(self._on_event)
         setter = getattr(assistant, "set_history_provider", None)
@@ -219,6 +223,44 @@ class EngineBridge(QObject):
     def memory_store(self) -> MemoryStore | None:
         return self._memory_store
 
+    # ------------------------------------------------------------- settings (Stage 7)
+    def settings_store(self) -> SettingsStore | None:
+        return self._settings_store
+
+    def get_setting(self, key: str) -> Any:
+        """Get a setting value (returns default if not set)."""
+        store = self._settings_store
+        if store is None:
+            return None
+        return store.get(key)
+
+    def get_all_settings(self) -> dict:
+        """Get all settings as a flat dict."""
+        store = self._settings_store
+        if store is None:
+            return {}
+        return store.get_all()
+
+    def set_setting(self, key: str, value: Any) -> tuple[bool, str]:
+        """Set a setting value with validation. Returns (success, error_message)."""
+        store = self._settings_store
+        if store is None:
+            return False, "Settings store not available"
+        return store.set(key, value)
+
+    def set_settings(self, values: dict) -> tuple[bool, str]:
+        """Set multiple settings atomically. Returns (success, error_message)."""
+        store = self._settings_store
+        if store is None:
+            return False, "Settings store not available"
+        return store.set_many(values)
+
+    def reset_settings_to_defaults(self, prefix: str | None = None) -> None:
+        """Reset settings to defaults (optionally only a section)."""
+        store = self._settings_store
+        if store is not None:
+            store.reset_to_defaults(prefix)
+
     # ------------------------------------------------------------- history
     def set_history(self, history: Sequence[dict]) -> None:
         cleaned = [
@@ -268,6 +310,25 @@ class EngineBridge(QObject):
 
     def push_to_talk(self) -> None:
         self._assistant.push_to_talk()
+
+    # --- Settings that affect runtime behavior ---
+    def set_vad_sensitivity(self, sensitivity: float) -> None:
+        self._assistant.set_vad_sensitivity(float(sensitivity))
+
+    def set_silence_timeout(self, timeout_ms: int) -> None:
+        self._assistant.set_silence_timeout(int(timeout_ms))
+
+    def set_tts_voice(self, voice: str) -> None:
+        self._assistant.set_tts_voice(str(voice))
+
+    def set_tts_speed(self, speed: float) -> None:
+        self._assistant.set_tts_speed(float(speed))
+
+    def set_tts_lang(self, lang: str) -> None:
+        self._assistant.set_tts_lang(str(lang))
+
+    def set_system_prompt(self, system_prompt: str) -> None:
+        self._assistant.set_system_prompt(str(system_prompt))
 
     def shutdown(self) -> None:
         translation_remover = getattr(self._translation, "remove_listener", None)

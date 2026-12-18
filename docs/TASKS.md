@@ -1,7 +1,7 @@
 # Tasks
 
 Legend: `[x]` done & verified · `[ ]` not started · `[~]` in progress.
-Current focus: Stage 6 — Memory **complete**; Stage 7 — Settings & personalization is next.
+Current focus: Stage 7 — Settings & personalization **in progress**.
 Update after every meaningful work session.
 
 ## Stage 0 — Inspection and planning ✅
@@ -114,14 +114,14 @@ Implementation:
 
 ## Stage 7 — Settings & personalization
 
-- [ ] Persistent settings store with validation and defaults
-- [ ] General (theme, startup, app language, notifications)
-- [ ] AI (provider/model selection, response style, max length)
-- [ ] Custom instructions + reply-language preset (Auto / English / Japanese / free-form rule) persisted and injected into the system prompt after the "You are Personal AI…" identity line (D-022)
-- [ ] Voice (mic, speaker, input/output language, voice, speed, VAD sensitivity, silence timeout, wake word, mute)
-- [ ] Performance (model settings, CPU/RAM, timing, debug logging)
-- [ ] Privacy (memory toggle, storage controls, delete history, microphone/wake status)
-- [ ] Voice previews and available Kokoro voice list (verified against actual model); per-request voice/lang/speed wired through `TTSManager` for replies and translation
+- [x] Persistent settings store with validation and defaults (`app/core/settings.py`)
+- [x] General (theme, startup, app language, notifications)
+- [x] AI (provider/model selection, response style, max length)
+- [x] Custom instructions + reply-language preset (Auto / English / Japanese / free-form rule) persisted and injected into the system prompt after the "You are Personal AI…" identity line (D-022)
+- [x] Voice (mic, speaker, input/output language, voice, speed, VAD sensitivity, silence timeout, wake word, mute)
+- [x] Performance (model settings, CPU/RAM, timing, debug logging)
+- [x] Privacy (memory toggle, storage controls, delete history, microphone/wake status)
+- [x] Voice previews and available Kokoro voice list (verified against actual model); per-request voice/lang/speed wired through `TTSManager` for replies and translation
 - [ ] Settings persist across restart; tests
 
 ## Stage 7.5 — AI providers & translation model catalog

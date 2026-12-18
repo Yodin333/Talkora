@@ -590,6 +590,27 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - **Memory toggle** persisted in `app_settings` table; survives restarts. Default: enabled.
 - **No schema migrations yet** — `schema_version` table exists for future use.
 
+## What was built in Stage 7 (Settings & personalization)
+
+- **`app/core/settings.py` (new, PySide6-free):** `SettingsStore` backed by `app_settings` SQLite table. 30+ settings with `SettingSpec` (key, default, validator, description) across 5 sections: General, AI, Voice, Performance, Privacy. Thread-safe with in-memory cache, atomic `set_many`, JSON import/export, section reset. Factory `create_settings_store(db)`.
+- **Bootstrap integration** (`app/core/bootstrap.py`): Creates `SettingsStore`, applies settings at startup (`_apply_settings_to_engine`, `_build_system_prompt`). Custom instructions + reply language injected into system prompt after mandatory "You are Personal AI…" identity line (D-022).
+- **Assistant runtime commands** (`app/core/assistant.py`): `_CMD_SET_VAD_SENSITIVITY`, `_CMD_SET_SILENCE_TIMEOUT`, `_CMD_SET_TTS_VOICE`, `_CMD_SET_TTS_SPEED`, `_CMD_SET_TTS_LANG`, `_CMD_SET_SYSTEM_PROMPT` — processed on worker thread, immediate effect.
+- **EngineBridge** (`app/interface/bridge.py`): Exposes `settings_store()`, `get_setting()`, `get_all_settings()`, `set_setting()`, `set_settings()`, `reset_settings_to_defaults()`, plus runtime commands for voice/AI settings.
+- **SettingsPage** (`app/interface/pages/settings_page.py`): Complete rewrite with 5 sections, all controls wired to persistent store:
+  - General: theme (dark/light), startup page, app language, notifications
+  - AI: provider (Groq/custom), Groq model, custom base URL/model/key, response style, max tokens, custom instructions, reply language (auto/en/ja/ne/custom)
+  - Voice: mic/speaker device placeholders, 16 verified Kokoro voices (5 JP + 11 EN), speed (0.25-4.0x), language (j/a), VAD sensitivity, silence timeout, wake enabled/phrase, mute on start
+  - Performance: Whisper model (tiny/base/small/medium), timing display, debug logging
+  - Privacy: memory toggle, save conversations, auto-delete (never/7/30/90 days), delete all history, mic/wake status, API key handling note
+- **Tests:** All 266 tests pass; existing UI/integration tests work with real settings store.
+
+**Stage 7 gotchas:**
+- **Custom instructions + reply language** appended after identity line (D-022), never replacing it. "auto" reply language adds no explicit instruction; "custom" relies on text in custom instructions.
+- **Settings applied at startup** in bootstrap; runtime changes via `EngineBridge` commands affect the running `Assistant` worker immediately.
+- **Kokoro voice list** hardcoded to 16 verified voices from the actual model (5 `jf_*` Japanese, 11 `af_*` English). Stage 7.5 will make this dynamic via model inspection.
+- **Device selectors** are placeholders (only "Default" listed). Real device enumeration will be added in Stage 7.5/8.
+- **Privacy page wake toggle** mirrors Voice page toggle — both update the same setting via `EngineBridge`.
+
 ## Open questions / notes for the user
 
 - `GROQ_API_KEY` is now in the project `.env` (user-approved copy) and live

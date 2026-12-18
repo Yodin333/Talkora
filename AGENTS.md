@@ -20,7 +20,11 @@ needed to continue belongs in this repository.
   folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stages 0–6 implemented (Stage 6 = SQLite conversation history
+- **Status:** Stages 0–7 implemented (Stage 7 = persistent validated settings
+  store with 30+ settings across General/AI/Voice/Performance/Privacy, custom
+  instructions + reply-language injection after identity line (D-022), 16
+  verified Kokoro voices with speed/lang, VAD/silence/wake runtime controls,
+  all wired through EngineBridge; Stage 6 = SQLite conversation history
   + personal memory with CRUD, search, soft/hard delete, restore, provider-format
   context window, memory toggle persisted in `app_settings`; Stage 5 = local
   openWakeWord wake word with built-in phrase catalog, `awaiting_wake` session
@@ -32,8 +36,8 @@ needed to continue belongs in this repository.
   spoken voice via the composer toggle (D-024). Live Groq streaming smoke
   passed 2026-12-17/18 (9 deltas, first token ~1.8 s); wake measurements
   2026-12-18 recorded in D-028 / `docs/TESTING.md`. Human microphone / wake
-  room-noise / speakers-vs-headphones check still recommended. **Stage 7
-  (Settings & personalization) is next.** Activity page still uses in-memory
+  room-noise / speakers-vs-headphones check still recommended. **Stage 7.5
+  (Providers & translation catalog) is next.** Activity page still uses in-memory
   sample data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in

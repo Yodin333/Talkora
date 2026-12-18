@@ -90,6 +90,12 @@ _CMD_PREEMPT_SPEECH = "preempt_speech"
 _CMD_SET_WAKE_ENABLED = "set_wake_enabled"
 _CMD_SET_WAKE_PHRASE = "set_wake_phrase"
 _CMD_PUSH_TO_TALK = "push_to_talk"
+_CMD_SET_VAD_SENSITIVITY = "set_vad_sensitivity"
+_CMD_SET_SILENCE_TIMEOUT = "set_silence_timeout"
+_CMD_SET_TTS_VOICE = "set_tts_voice"
+_CMD_SET_TTS_SPEED = "set_tts_speed"
+_CMD_SET_TTS_LANG = "set_tts_lang"
+_CMD_SET_SYSTEM_PROMPT = "set_system_prompt"
 _CMD_SHUTDOWN = "shutdown"
 
 _SILENCE = np.zeros(CHUNK_SIZE, dtype=np.float32)
@@ -350,6 +356,37 @@ class Assistant:
         self._ensure_worker()
         self._submit((_CMD_PUSH_TO_TALK,))
 
+    # --- Settings that affect runtime behavior ---
+    def set_vad_sensitivity(self, sensitivity: float) -> None:
+        """Update VAD sensitivity (0.0-1.0)."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_VAD_SENSITIVITY, float(sensitivity)))
+
+    def set_silence_timeout(self, timeout_ms: int) -> None:
+        """Update silence timeout in milliseconds."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_SILENCE_TIMEOUT, int(timeout_ms)))
+
+    def set_tts_voice(self, voice: str) -> None:
+        """Update TTS voice."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_TTS_VOICE, str(voice)))
+
+    def set_tts_speed(self, speed: float) -> None:
+        """Update TTS speed multiplier."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_TTS_SPEED, float(speed)))
+
+    def set_tts_lang(self, lang: str) -> None:
+        """Update TTS language code ('j' or 'a')."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_TTS_LANG, str(lang)))
+
+    def set_system_prompt(self, system_prompt: str) -> None:
+        """Update system prompt (for custom instructions/reply language)."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_SYSTEM_PROMPT, str(system_prompt)))
+
     def shutdown(self, timeout: float = 6.0) -> None:
         """Stop the worker, cancel work, close audio and terminate the TTS worker.
 
@@ -521,6 +558,25 @@ class Assistant:
             self._ptt_requested = True
         elif kind == _CMD_PREEMPT_SPEECH:
             self._handle_preempt_speech()
+        # --- Settings commands ---
+        elif kind == _CMD_SET_VAD_SENSITIVITY:
+            sensitivity = float(command[1])
+            if hasattr(self._vad, 'set_threshold'):
+                self._vad.set_threshold(sensitivity)
+            elif hasattr(self._vad, 'threshold'):
+                self._vad.threshold = sensitivity
+        elif kind == _CMD_SET_SILENCE_TIMEOUT:
+            timeout_ms = int(command[1])
+            if hasattr(self._vad, 'set_silence_timeout'):
+                self._vad.set_silence_timeout(timeout_ms / 1000.0)
+        elif kind == _CMD_SET_TTS_VOICE:
+            self._voice = str(command[1])
+        elif kind == _CMD_SET_TTS_SPEED:
+            self._speed = float(command[1])
+        elif kind == _CMD_SET_TTS_LANG:
+            self._tts_lang = str(command[1])
+        elif kind == _CMD_SET_SYSTEM_PROMPT:
+            self._system_prompt = str(command[1])
 
     def _session_alive(self, token: threading.Event | None) -> bool:
         if self._shutdown or self._pending_restart:

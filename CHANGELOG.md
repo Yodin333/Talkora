@@ -6,6 +6,30 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-18 (Stage 7 — Settings & personalization)
+
+- **Persistent validated settings store** (`app/core/settings.py`): `SettingsStore`
+  backed by `app_settings` SQLite table with 30+ settings, validation, defaults,
+  thread-safe cache, atomic multi-set, JSON import/export, section reset.
+- **Settings applied at startup** (`app/core/bootstrap.py`): `SettingsStore`
+  created, runtime settings applied to engine (VAD sensitivity, silence timeout,
+  wake enabled/phrase, TTS voice/speed/lang, system prompt with custom instructions
+  + reply language injected after "You are Personal AI…" identity line D-022).
+- **Assistant runtime settings commands**: `set_vad_sensitivity`,
+  `set_silence_timeout`, `set_tts_voice`, `set_tts_speed`, `set_tts_lang`,
+  `set_system_prompt` processed on worker thread for immediate effect.
+- **EngineBridge** exposes `settings_store()`, `get_setting()`,
+  `get_all_settings()`, `set_setting()`, `set_settings()`,
+  `reset_settings_to_defaults()`, plus runtime voice/AI commands.
+- **Complete SettingsPage rewrite** (`app/interface/pages/settings_page.py`):
+  5 sections (General, AI, Voice, Performance, Privacy) all wired to persistent
+  store: theme, startup page, app language, notifications; AI provider/model/
+  custom, response style, max tokens, custom instructions, reply language;
+  16 verified Kokoro voices, speed, TTS lang, VAD sensitivity, silence timeout,
+  wake enabled/phrase, mute on start; Whisper model, timing display, debug
+  logging; memory toggle, save conversations, auto-delete, delete all history,
+  mic/wake status, API key note; syncs with EngineBridge for live changes.
+
 ### Added — 2026-12-18 (Stage 6 — Memory)
 
 - **SQLite persistence for conversation history and personal memory.**

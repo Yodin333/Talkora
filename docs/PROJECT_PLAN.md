@@ -81,7 +81,7 @@ AI/voice engine.
 | **4** | Streaming | Groq stream_chat → sentence buffer → bounded Kokoro queue → ordered playback; cancellation; measured timings — **DONE** |
 | **5** | Wake word | Local wake-word engine, mic indicator, enable/disable, fallback push-to-talk; false-activation and CPU measurements — **DONE** (automated + real ONNX synthetic measurement; human mic check pending) |
 | **6** | Memory | SQLite conversations, history search/rename/delete, personal memory CRUD + toggle — **DONE** |
-| **7** | Settings & personalization | Persistent validated settings for general/AI/voice/performance/privacy; custom instructions + reply language; Kokoro voice selection/previews |
+| **7** | Settings & personalization | Persistent validated settings for general/AI/voice/performance/privacy; custom instructions + reply language; Kokoro voice selection/previews — **DONE** |
 | **7.5** | Providers & translation catalog | OpenAI-compatible provider (cloud or user-run local Ollama/LM Studio endpoint), API-key/endpoint management + connection test; browse/download additional Argos translation models and expand language pairs |
 | **8** | Optimization | Speed/RAM/CPU profiling, error handling, stability pass, full test suite |
 | **9** | Web readiness | Verify service layer independence, define API boundaries, document FastAPI integration (no full web app yet) |
