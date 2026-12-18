@@ -33,6 +33,9 @@ LANGUAGES: dict[str, Language] = {
 }
 SUPPORTED_CODES: tuple[str, ...] = ("en", "ja")
 SUPPORTED_PAIRS: tuple[tuple[str, str], ...] = (("en", "ja"), ("ja", "en"))
+# Auto-detect is deliberately narrower than the installable catalog: only
+# scripts with reliable offline Unicode rules are detected automatically.
+DETECTABLE_CODES: tuple[str, ...] = SUPPORTED_CODES
 
 _KANA_RANGES: tuple[tuple[int, int], ...] = (
     (0x3041, 0x3096),  # Hiragana letters
@@ -84,6 +87,11 @@ def pair_label(from_code: str, to_code: str) -> str:
 def pair_key(from_code: str, to_code: str) -> str:
     """Stable key for a direction, e.g. ``en_ja``."""
     return f"{from_code}_{to_code}"
+
+
+def is_detectable(code: str) -> bool:
+    """Whether automatic script detection can produce this language code."""
+    return str(code or "").strip().lower() in DETECTABLE_CODES
 
 
 def opposite(code: str) -> str:
@@ -181,8 +189,10 @@ __all__ = [
     "LANGUAGES",
     "SUPPORTED_CODES",
     "SUPPORTED_PAIRS",
+    "DETECTABLE_CODES",
     "Language",
     "detect_language",
+    "is_detectable",
     "language_name",
     "opposite",
     "pair_key",

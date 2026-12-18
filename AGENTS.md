@@ -7,11 +7,14 @@ needed to continue belongs in this repository.
 ## Read first (every session)
 
 1. `AGENTS.md` (this file)
-2. `docs/HANDOFF.md`
-3. `docs/DEVELOPMENT_STATUS.md`
-4. `docs/TASKS.md`
-5. `docs/DECISIONS.md`
-6. `docs/ARCHITECTURE.md` before touching code
+2. `AGENT_HANDOFF.md`
+3. `IMPLEMENTATION_PLAN.md`
+4. `PROJECT_SPEC.md`
+5. `docs/HANDOFF.md`
+6. `docs/DEVELOPMENT_STATUS.md`
+7. `docs/TASKS.md`
+8. `docs/DECISIONS.md`
+9. `docs/ARCHITECTURE.md` before touching code
 
 ## Project at a glance
 
@@ -116,6 +119,9 @@ app.interface  →  app.core  →  app.voice / app.ai / app.translation / app.st
 
 Update before finishing:
 
+- `AGENT_HANDOFF.md` — exact current progress, modified files, unfinished work, next steps
+- `IMPLEMENTATION_PLAN.md` — completed/pending stages and tasks, test baseline
+- `PROJECT_SPEC.md` — requirements, architecture, or decision changes
 - `docs/TASKS.md` — check off completed tasks, add new ones
 - `docs/DEVELOPMENT_STATUS.md` — current state, timings, known issues
 - `docs/DECISIONS.md` — any important technical decision + trade-offs

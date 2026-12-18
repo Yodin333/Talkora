@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -24,6 +25,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..bridge import EngineBridge
+from ..components.connection_card import ConnectionCard
+from ..components.connection_dialog import ConnectionDialog
 from ..components.confirm_dialog import ConfirmDialog
 from ..components.nav_item import NavItem
 from ..components.status_pill import StatusPill
@@ -99,6 +102,8 @@ class SettingsPage(QWidget):
         self._wake_phrases = tuple(wake_phrases) if wake_phrases else _DEFAULT_WAKE_PHRASES
         self._section_buttons: dict[str, NavItem] = {}
         self._pages: dict[str, QWidget] = {}
+        self._connection_cards: dict[str, ConnectionCard] = {}
+        self._fallback_syncing = False
 
         # Load settings from bridge
         self._settings = bridge.get_all_settings() if bridge else {}
@@ -107,6 +112,7 @@ class SettingsPage(QWidget):
         self._build_ui()
         self.show_section("general")
         self._update_delete_button()
+        self._refresh_ai_connections()
         store.memory_enabled_changed.connect(self._on_store_memory_changed)
         store.conversations_changed.connect(self._update_delete_button)
         theme.theme_changed.connect(self._on_theme_changed)
@@ -115,6 +121,8 @@ class SettingsPage(QWidget):
         if bridge:
             bridge.wake_state_changed.connect(self.set_wake_state)
             bridge.mic_status_changed.connect(self.set_mic_status)
+            bridge.ai_connections_changed.connect(self._refresh_ai_connections)
+            bridge.ai_test_finished.connect(self._on_ai_test_finished)
 
     # ------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
@@ -227,58 +235,92 @@ class SettingsPage(QWidget):
     def _build_ai_page(self) -> QWidget:
         scroll, layout = self._scroll_page()
 
-        card, card_layout = self._group("Provider")
-        self._provider_combo = self._combo(["Groq (cloud)", "Custom (OpenAI-compatible)"], ["groq", "custom"])
-        provider = self._settings.get("ai.provider", "groq")
-        idx = self._provider_combo.findData(provider)
-        if idx >= 0:
-            self._provider_combo.setCurrentIndex(idx)
-        self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        card_layout.addWidget(
-            self._row(card, "AI provider", "Default is Groq. Custom endpoints for Ollama/LM Studio.", self._provider_combo)
+        # ---- Online APIs ------------------------------------------------
+        online_card, online_layout = self._group(
+            "Online APIs",
+            "Cloud AI providers. Saved API keys are encrypted for this Windows "
+            "user with DPAPI and never displayed again.",
         )
-
-        self._groq_model_combo = self._combo(["openai/gpt-oss-20b"], ["openai/gpt-oss-20b"])
-        model = self._settings.get("ai.groq_model", "openai/gpt-oss-20b")
-        # Allow custom text entry for other models
-        self._groq_model_combo.setEditable(True)
-        self._groq_model_combo.setEditText(model)
-        card_layout.addWidget(
-            self._row(card, "Groq model", "Model used for chat completions.", self._groq_model_combo)
+        self._online_empty = QLabel(
+            "No online APIs saved yet. Add one to chat with cloud providers "
+            "such as Groq, Google Gemini, OpenRouter, or Cohere.",
+            online_card,
         )
-
-        self._custom_base_url = QLineEdit(self)
-        self._custom_base_url.setPlaceholderText("https://localhost:11434/v1")
-        self._custom_base_url.setText(self._settings.get("ai.custom_base_url", ""))
-        self._custom_base_url.setAccessibleName("Custom base URL")
-        self._custom_base_url.setToolTip("Base URL for OpenAI-compatible API (e.g., Ollama)")
-        self._custom_base_url.editingFinished.connect(self._on_custom_base_url_changed)
-        card_layout.addWidget(
-            self._row(card, "Custom base URL", "OpenAI-compatible endpoint URL.", self._custom_base_url)
+        self._online_empty.setObjectName("Caption")
+        self._online_empty.setWordWrap(True)
+        online_layout.addWidget(self._online_empty)
+        self._online_list = QVBoxLayout()
+        self._online_list.setSpacing(8)
+        online_layout.addLayout(self._online_list)
+        self._add_online_btn = QPushButton("Add online API", online_card)
+        self._add_online_btn.setProperty("variant", "secondary")
+        self._add_online_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._add_online_btn.clicked.connect(
+            lambda _checked=False: self._open_connection_dialog("online")
         )
+        online_layout.addWidget(self._add_online_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(online_card)
 
-        self._custom_model = QLineEdit(self)
-        self._custom_model.setPlaceholderText("llama3.1:8b")
-        self._custom_model.setText(self._settings.get("ai.custom_model", ""))
-        self._custom_model.setAccessibleName("Custom model")
-        self._custom_model.setToolTip("Model name for custom endpoint")
-        self._custom_model.editingFinished.connect(self._on_custom_model_changed)
-        card_layout.addWidget(
-            self._row(card, "Custom model", "Model identifier for custom endpoint.", self._custom_model)
+        # ---- Local APIs -------------------------------------------------
+        local_card, local_layout = self._group(
+            "Local APIs",
+            "Connect to a model server running on this computer (Ollama, LM Studio, "
+            "or another OpenAI-compatible endpoint). Personal AI does not bundle a "
+            "local model runtime.",
         )
-
-        self._custom_api_key = QLineEdit(self)
-        self._custom_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._custom_api_key.setPlaceholderText("Optional: API key (stored encrypted)")
-        self._custom_api_key.setText(self._settings.get("ai.custom_api_key", ""))
-        self._custom_api_key.setAccessibleName("Custom API key")
-        self._custom_api_key.setToolTip("API key for custom endpoint (encrypted at rest)")
-        self._custom_api_key.editingFinished.connect(self._on_custom_api_key_changed)
-        card_layout.addWidget(
-            self._row(card, "Custom API key", "Optional key for custom endpoint.", self._custom_api_key)
+        self._local_empty = QLabel(
+            "No local APIs saved yet. Add Ollama, LM Studio, or a custom local "
+            "OpenAI-compatible server.",
+            local_card,
         )
+        self._local_empty.setObjectName("Caption")
+        self._local_empty.setWordWrap(True)
+        local_layout.addWidget(self._local_empty)
+        self._local_list = QVBoxLayout()
+        self._local_list.setSpacing(8)
+        local_layout.addLayout(self._local_list)
+        self._add_local_btn = QPushButton("Add local API", local_card)
+        self._add_local_btn.setProperty("variant", "secondary")
+        self._add_local_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._add_local_btn.clicked.connect(
+            lambda _checked=False: self._open_connection_dialog("local")
+        )
+        local_layout.addWidget(self._add_local_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(local_card)
 
-        layout.addWidget(card)
+        # ---- Backup fallback --------------------------------------------
+        fb_card, fb_layout = self._group(
+            "Backup fallback",
+            "Optional: if the active connection fails while replying, try one "
+            "backup connection once. Disabled by default.",
+        )
+        self._fallback_toggle = self._toggle(False)
+        self._fallback_toggle.setAccessibleName("Backup fallback enabled")
+        self._fallback_toggle.toggled.connect(self._on_fallback_toggled)
+        fb_layout.addWidget(
+            self._row(
+                fb_card,
+                "Use backup connection",
+                "Single retry when the active AI connection returns an error.",
+                self._fallback_toggle,
+            )
+        )
+        self._fallback_combo = self._combo([], [])
+        self._fallback_combo.setEnabled(False)
+        self._fallback_combo.currentIndexChanged.connect(self._on_fallback_combo_changed)
+        fb_layout.addWidget(
+            self._row(
+                fb_card,
+                "Backup connection",
+                "Only used after the active connection fails.",
+                self._fallback_combo,
+            )
+        )
+        self._fallback_hint = QLabel("", fb_card)
+        self._fallback_hint.setObjectName("Caption")
+        self._fallback_hint.setWordWrap(True)
+        fb_layout.addWidget(self._fallback_hint)
+        layout.addWidget(fb_card)
 
         card, card_layout = self._group("Response style")
         self._style_combo = self._combo(
@@ -542,12 +584,12 @@ class SettingsPage(QWidget):
         layout.addWidget(card)
 
         card, card_layout = self._group("API key handling")
-        key_pill = StatusPill(self._theme, "Stored locally in .env", "success", card)
+        key_pill = StatusPill(self._theme, "DPAPI encrypted", "success", card)
         card_layout.addWidget(
             self._row(
                 card,
-                "Groq API key",
-                "Read from the local .env file at startup. Never displayed, logged or sent anywhere except Groq.",
+                "AI API keys",
+                "Keys saved per connection are encrypted for this Windows user (DPAPI) and never shown or logged. A local .env file is still read at startup if present.",
                 key_pill,
             )
         )
@@ -726,6 +768,28 @@ class SettingsPage(QWidget):
     def privacy_mic_status_text(self) -> str:
         return self._privacy_mic_pill.text()
 
+    def connection_cards(self, category: str | None = None) -> list[ConnectionCard]:
+        cards = list(self._connection_cards.values())
+        if category in ("online", "local"):
+            cards = [
+                card
+                for card in cards
+                if str(getattr(card.connection(), "category", "")) == category
+            ]
+        return cards
+
+    def add_online_button(self) -> QPushButton:
+        return self._add_online_btn
+
+    def add_local_button(self) -> QPushButton:
+        return self._add_local_btn
+
+    def fallback_toggle(self) -> ToggleSwitch:
+        return self._fallback_toggle
+
+    def fallback_combo(self) -> QComboBox:
+        return self._fallback_combo
+
     def set_wake_state(
         self,
         enabled: bool,
@@ -771,24 +835,240 @@ class SettingsPage(QWidget):
     def _on_notify_changed(self, state: int) -> None:
         self._save_setting("general.notifications", bool(state))
 
-    def _on_provider_changed(self, index: int) -> None:
-        provider = self._provider_combo.itemData(index)
-        if provider:
-            self._save_setting("ai.provider", str(provider))
-            # Show/hide custom fields
-            is_custom = (provider == "custom")
-            self._custom_base_url.setVisible(is_custom)
-            self._custom_model.setVisible(is_custom)
-            self._custom_api_key.setVisible(is_custom)
+    # ------------------------------------------------- AI connection manager
+    def _clear_layout(self, layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
 
-    def _on_custom_base_url_changed(self) -> None:
-        self._save_setting("ai.custom_base_url", self._custom_base_url.text())
+    def _ai_service_available(self) -> bool:
+        bridge = self._bridge
+        if bridge is None:
+            return False
+        check = getattr(bridge, "has_ai_service", None)
+        return bool(check()) if callable(check) else False
 
-    def _on_custom_model_changed(self) -> None:
-        self._save_setting("ai.custom_model", self._custom_model.text())
+    def _refresh_ai_connections(self) -> None:
+        """Rebuild saved connection cards and backup fallback controls from the store."""
+        available = self._ai_service_available()
+        for btn in (self._add_online_btn, self._add_local_btn):
+            btn.setEnabled(available)
+            btn.setToolTip(
+                "" if available else "AI connection management is not available."
+            )
 
-    def _on_custom_api_key_changed(self) -> None:
-        self._save_setting("ai.custom_api_key", self._custom_api_key.text())
+        bridge = self._bridge
+        self._connection_cards = {}
+        for category, list_layout, empty_label in (
+            ("online", self._online_list, self._online_empty),
+            ("local", self._local_list, self._local_empty),
+        ):
+            self._clear_layout(list_layout)
+            conns = list(bridge.ai_connections(category)) if available else []
+            active_id = bridge.active_ai_connection_id() if available else None
+            empty_label.setVisible(not conns)
+            for saved in conns:
+                spec = bridge.ai_provider_spec(saved.provider_id)
+                card = ConnectionCard(
+                    self._theme,
+                    saved,
+                    provider_label=getattr(spec, "display_name", "") or saved.provider_id,
+                    active=(saved.id == active_id),
+                    parent=self,
+                )
+                card.edit_requested.connect(self._on_connection_edit)
+                card.test_requested.connect(self._on_connection_test)
+                card.activate_requested.connect(self._on_connection_activate)
+                card.delete_requested.connect(self._on_connection_delete)
+                list_layout.addWidget(card)
+                self._connection_cards[str(saved.id)] = card
+        self._refresh_fallback_controls(available)
+
+    def _refresh_fallback_controls(self, available: bool) -> None:
+        bridge = self._bridge
+        self._fallback_combo.blockSignals(True)
+        self._fallback_combo.clear()
+        self._fallback_hint.setText("")
+
+        if not available:
+            self._fallback_toggle.blockSignals(True)
+            self._fallback_toggle.set_checked_silently(False)
+            self._fallback_toggle.blockSignals(False)
+            self._fallback_toggle.setEnabled(False)
+            self._fallback_combo.setEnabled(False)
+            self._fallback_combo.addItem("No saved connections", None)
+            self._fallback_hint.setText("Backup fallback is unavailable.")
+            self._fallback_combo.blockSignals(False)
+            return
+
+        enabled, fb_id = bridge.ai_fallback_settings()
+        active_id = bridge.active_ai_connection_id()
+        conns = list(bridge.ai_connections())
+        selected_index = -1
+        for saved in conns:
+            spec = bridge.ai_provider_spec(saved.provider_id)
+            label = f"{saved.name} ({getattr(spec, 'display_name', '') or saved.provider_id})"
+            if saved.id == active_id:
+                label += " — active"
+            self._fallback_combo.addItem(label, saved.id)
+            if saved.id == fb_id:
+                selected_index = self._fallback_combo.count() - 1
+
+        has_connections = bool(conns)
+        if not has_connections:
+            self._fallback_combo.addItem("No saved connections", None)
+            selected_index = 0
+        elif selected_index < 0:
+            for index in range(self._fallback_combo.count()):
+                data = self._fallback_combo.itemData(index)
+                if data and data != active_id:
+                    selected_index = index
+                    break
+            if selected_index < 0:
+                selected_index = 0
+
+        self._fallback_toggle.blockSignals(True)
+        self._fallback_toggle.set_checked_silently(bool(enabled) and has_connections)
+        self._fallback_toggle.blockSignals(False)
+        self._fallback_toggle.setEnabled(has_connections)
+        self._fallback_combo.setCurrentIndex(selected_index)
+        self._fallback_combo.setEnabled(bool(enabled) and has_connections)
+        self._fallback_combo.blockSignals(False)
+
+        if not has_connections:
+            self._fallback_hint.setText(
+                "Save at least one AI connection to enable backup fallback."
+            )
+        elif enabled:
+            self._fallback_hint.setText(
+                "The selected backup is tried once when the active connection fails."
+            )
+        else:
+            self._fallback_hint.setText(
+                "Off — failures are reported directly without trying a backup."
+            )
+
+    def _open_connection_dialog(self, category: str, existing=None) -> None:
+        if not self._ai_service_available():
+            return
+        dialog = ConnectionDialog(
+            self._theme,
+            self._bridge,
+            category,
+            existing=existing,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values() or {}
+        try:
+            if existing is not None:
+                self._bridge.update_ai_connection(
+                    existing.id,
+                    name=values.get("name"),
+                    model=values.get("model"),
+                    base_url=values.get("base_url"),
+                    account_id=values.get("account_id"),
+                    api_key=(values.get("api_key") or None),
+                    clear_api_key=bool(values.get("clear_api_key")),
+                    options=values.get("options"),
+                )
+            else:
+                activate = self._bridge.active_ai_connection_id() is None
+                self._bridge.add_ai_connection(
+                    name=values.get("name", ""),
+                    provider_id=values.get("provider_id", ""),
+                    category=category,
+                    model=values.get("model", ""),
+                    base_url=values.get("base_url", ""),
+                    account_id=values.get("account_id", ""),
+                    api_key=values.get("api_key", ""),
+                    options=values.get("options") or {},
+                    activate=activate,
+                )
+        except Exception as exc:
+            logger.warning("Could not save AI connection: %s", exc)
+        self._refresh_ai_connections()
+
+    def _on_connection_edit(self, connection_id: str) -> None:
+        if not self._ai_service_available():
+            return
+        saved = self._bridge.ai_connection(connection_id)
+        if saved is None:
+            self._refresh_ai_connections()
+            return
+        self._open_connection_dialog(saved.category, existing=saved)
+
+    def _on_connection_test(self, connection_id: str) -> None:
+        if not self._ai_service_available():
+            return
+        card = self._connection_cards.get(connection_id)
+        if card is not None:
+            card.set_testing()
+        try:
+            self._bridge.start_ai_saved_test(connection_id, timeout=10.0)
+        except Exception as exc:
+            logger.warning("Could not test AI connection: %s", exc)
+            self._refresh_ai_connections()
+
+    def _on_ai_test_finished(self, _request_id: str, _result) -> None:
+        self._refresh_ai_connections()
+
+    def _on_connection_activate(self, connection_id: str) -> None:
+        if not self._ai_service_available():
+            return
+        try:
+            self._bridge.activate_ai_connection(connection_id)
+        except Exception as exc:
+            logger.warning("Could not activate AI connection: %s", exc)
+        self._refresh_ai_connections()
+
+    def _on_connection_delete(self, connection_id: str) -> None:
+        if not self._ai_service_available():
+            return
+        saved = self._bridge.ai_connection(connection_id)
+        if saved is None:
+            self._refresh_ai_connections()
+            return
+        confirmed = ConfirmDialog.ask(
+            self,
+            "Delete AI connection?",
+            f'Remove "{saved.name}" and its saved API key from this computer? '
+            "This cannot be undone.",
+            confirm_text="Delete",
+        )
+        if confirmed:
+            try:
+                self._bridge.delete_ai_connection(connection_id)
+            except Exception as exc:
+                logger.warning("Could not delete AI connection: %s", exc)
+            self._refresh_ai_connections()
+
+    def _on_fallback_toggled(self, checked: bool) -> None:
+        if not self._ai_service_available():
+            return
+        connection_id = self._fallback_combo.currentData()
+        try:
+            self._bridge.set_ai_fallback(bool(checked), connection_id or None)
+        except Exception as exc:
+            logger.warning("Could not update backup fallback: %s", exc)
+        self._refresh_ai_connections()
+
+    def _on_fallback_combo_changed(self, index: int) -> None:
+        if self._fallback_syncing or not self._ai_service_available():
+            return
+        if not self._fallback_toggle.isChecked():
+            return
+        connection_id = self._fallback_combo.itemData(index)
+        if not connection_id:
+            return
+        try:
+            self._bridge.set_ai_fallback(True, connection_id)
+        except Exception as exc:
+            logger.warning("Could not update backup selection: %s", exc)
+        self._refresh_ai_connections()
 
     def _on_style_changed(self, index: int) -> None:
         style = self._style_combo.itemData(index)

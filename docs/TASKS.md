@@ -124,13 +124,19 @@ Implementation:
 - [x] Voice previews and available Kokoro voice list (verified against actual model); per-request voice/lang/speed wired through `TTSManager` for replies and translation
 - [ ] Settings persist across restart; tests
 
-## Stage 7.5 — AI providers & translation model catalog
+## Stage 7.5 ? AI providers & translation model catalog
 
-- [ ] OpenAI-compatible chat provider (`base_url`, model, optional API key) supporting streaming + cancellation + typed error mapping; default remains Groq; local Ollama/LM Studio endpoints supported via the same provider (app connects to user-run server, no bundled local model runtime); SSE parsing via explicit `httpx` dependency (already present transitively)
-- [ ] Settings → AI provider management: choose Groq or custom/local endpoint, edit base URL/model/key, "Test connection"; API keys stored encrypted at rest with Windows DPAPI (`.env`/env override still honored); never logged/committed
-- [ ] Translation model catalog: lazy online Argos package index fetch + local cache; browse available language pairs/versions with size/metadata; download/install through existing safe staging + progress/cancel and remove; pinned en↔ja entries kept as offline-safe fallback
-- [ ] Expand translation language support beyond en↔ja: manual source/target selection from installed/downloadable pairs; auto-detect stays honest (Unicode script rules or explicit manual selection where detection is ambiguous); keep translation itself fully offline once models are installed
-- [ ] Tests: provider streaming/cancel/error/SSE, key storage (no plaintext assertions leaking keys), catalog parsing/install/remove/offline errors, settings UI + persistence across restart
+### Part A ? AI provider & connection management (committed; GUI/network/restart smoke passed 2026-12-18)
+- [x] Provider-agnostic backend: `ChatProvider` capabilities/test/discovery/close; OpenAI-compatible (`httpx`) adapter with SSE streaming + model discovery; native adapters for Ollama (`/api/tags`), Google Gemini, Cohere v2, Cloudflare Workers AI; `ProviderSpec` catalog split into Online/Local; `ActiveConnectionManager` + `UnifiedAIService` with hot-switch and optional single-hop backup fallback (disabled by default).
+- [x] Secure storage: Windows DPAPI-protected API keys (`app/storage/secrets.py`), SQLite `ai_connections` schema v2 + `AIConnectionStore` CRUD/active/fallback/test status, one-time legacy Groq/custom migration from old settings/`.env` without making Groq mandatory.
+- [x] Core/UI wiring: `AIConnectionService` + bootstrap wiring; `EngineBridge` exposes connection CRUD/test/discovery/activate/fallback signals/commands (no forbidden engine strings); `Assistant` closes provider on shutdown and emits safe fallback-used notice.
+- [x] Settings ? AI redesign: separate Online APIs / Local APIs sections, saved-connection cards (status, active badge, Edit/Test/Activate/Delete), Add/Edit dialog with provider dropdown + dynamic fields + model refresh/discovery + manual model + Test Connection + DPAPI-safe key handling, optional Backup fallback controls, updated Privacy note.
+- [x] Tests: provider adapter tests (`httpx.MockTransport`), secrets/connection-store CRUD+no-plaintext-key+migration, UnifiedAIService hot-switch/fallback, AIConnectionService add/update/activate/delete/test, Settings UI smoke for add/activate/fallback/delete (`288 passed` total).
+
+### Part B ? Translation model catalog (committed; verified by automated tests and real GUI/network smoke)
+- [x] Translation model catalog: lazy online Argos package index fetch + local cache (`app/translation/catalog.py`); browse available language pairs/versions with size/metadata in Translation page; download/install through existing safe staging + progress/cancel and remove; pinned en?ja entries kept as offline-safe fallback when index is unavailable.
+- [x] Expand translation language support beyond en?ja: manual source/target selection includes installed/catalog languages; install/remove works for catalog directions; auto-detect remains honest (Unicode/script rules for en/ja only; unsupported/ambiguous scripts require manual selection); translation stays fully offline once models are installed.
+- [x] Real GUI smoke (Settings AI + Translation catalog browse/install/remove flows, no Translation page lag) and real-network provider/catalog smoke; restart smoke for new provider connections/settings persistence (user confirmed 2026-12-18).
 
 ## Stage 8 — Optimization, testing, stability
 

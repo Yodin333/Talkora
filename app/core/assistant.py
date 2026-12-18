@@ -58,6 +58,7 @@ from app.voice.wake_word import DEFAULT_WAKE_PHRASE, get_wake_phrase
 from .events import (
     AssistantEvent,
     AssistantState,
+    BackupFallbackUsed,
     ErrorOccurred,
     MicStatusChanged,
     ReplyDelta,
@@ -182,6 +183,10 @@ class Assistant:
         self._listener_lock = threading.Lock()
         self._history_lock = threading.Lock()
         self._memory_lock = threading.Lock()
+
+        set_fb = getattr(self._provider, "set_fallback_listener", None)
+        if callable(set_fb):
+            set_fb(self._on_provider_fallback)
 
         # Worker lifecycle.
         self._commands: queue.Queue[tuple] = queue.Queue(maxsize=max(4, int(command_queue_size)))
@@ -435,6 +440,21 @@ class Assistant:
                 wake.close()
             except Exception:
                 logger.debug("Wake word engine close failed", exc_info=True)
+        set_fb = getattr(self._provider, "set_fallback_listener", None)
+        if callable(set_fb):
+            try:
+                set_fb(None)
+            except Exception:
+                pass
+        close_provider = getattr(self._provider, "close", None)
+        if callable(close_provider):
+            try:
+                close_provider()
+            except Exception:
+                logger.debug("AI provider close failed", exc_info=True)
+
+    def _on_provider_fallback(self, primary_label: str, backup_label: str, reason: str) -> None:
+        self._emit(BackupFallbackUsed(primary_label=primary_label, backup_label=backup_label, reason=reason))
 
     @property
     def state(self) -> AssistantState:

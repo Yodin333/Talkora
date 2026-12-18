@@ -15,7 +15,7 @@ from typing import Callable, Optional
 from app.core.config import AppPaths
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_SQL = """
 -- conversations table
@@ -61,6 +61,27 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL
 );
+
+-- saved AI API connections (API keys DPAPI-encrypted; never plaintext)
+CREATE TABLE IF NOT EXISTS ai_connections (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL CHECK(category IN ('online', 'local')),
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    base_url TEXT NOT NULL DEFAULT '',
+    account_id TEXT NOT NULL DEFAULT '',
+    encrypted_api_key TEXT NOT NULL DEFAULT '',
+    options_json TEXT NOT NULL DEFAULT '{}',
+    last_status TEXT NOT NULL DEFAULT '',
+    last_status_message TEXT NOT NULL DEFAULT '',
+    last_tested_at TEXT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_connections_category
+    ON ai_connections(category, updated_at DESC);
 
 -- schema version tracking
 CREATE TABLE IF NOT EXISTS schema_version (

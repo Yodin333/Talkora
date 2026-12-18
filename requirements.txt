@@ -6,6 +6,7 @@
 argostranslate==1.11.0
 faster-whisper==1.2.1
 groq==1.7.0
+httpx==0.29.0
 kokoro==0.9.4
 numpy==2.4.6
 openwakeword==0.6.0

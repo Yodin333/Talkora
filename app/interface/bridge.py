@@ -12,13 +12,20 @@ Stage 7: Exposes SettingsStore for persistent settings access.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import threading
-from typing import Sequence
+from typing import Any, Sequence
+import uuid
 
 from PySide6.QtCore import QObject, Signal
 
+from app.ai.providers.base import ConnectionTestResult
+from app.ai.providers.catalog import get_provider_spec, list_provider_specs
+from app.ai.providers.factory import ConnectionConfig
+from app.core.ai_connections import AIConnectionService
 from app.core.events import (
     AssistantEvent,
+    BackupFallbackUsed,
     ErrorOccurred,
     MicStatusChanged,
     ReplyDelta,
@@ -36,6 +43,7 @@ from app.voice.wake_word import wake_phrase_choices
 from app.translation.language_detector import LANGUAGES, SUPPORTED_PAIRS
 from app.translation.translation_manager import (
     MAX_TEXT_CHARS,
+    CatalogChanged,
     ModelInstallProgress,
     ModelOperationFinished,
     ModelStatusChanged,
@@ -70,6 +78,12 @@ class EngineBridge(QObject):
     translation_model_operation = Signal(
         str, str, str, bool, str, bool, object
     )  # action, from, to, ok, message, cancelled, statuses
+    translation_catalog_changed = Signal(object)  # CatalogSnapshot | None
+    # Multi-provider AI connection management signals.
+    ai_connections_changed = Signal()
+    ai_fallback_used = Signal(str, str, str)  # primary_label, backup_label, reason
+    ai_test_finished = Signal(str, object)  # request_id, ConnectionTestResult
+    ai_models_discovered = Signal(str, object, str)  # request_id, list[ModelInfo], error_message
 
     def __init__(self, assistant, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -82,6 +96,10 @@ class EngineBridge(QObject):
         self._memory_store: MemoryStore | None = getattr(assistant, "_memory_store", None)
         # Stage 7: Settings store (attached by bootstrap)
         self._settings_store: SettingsStore | None = getattr(assistant, "_settings_store", None)
+        # Stage 7.5: Multi-provider AI connection service (attached by bootstrap)
+        self._ai_service: AIConnectionService | None = getattr(assistant, "_ai_service", None)
+        self._closing = False
+        self._ai_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-conn")
 
         assistant.add_listener(self._on_event)
         setter = getattr(assistant, "set_history_provider", None)
@@ -122,6 +140,10 @@ class EngineBridge(QObject):
             self.mic_status_changed.emit(
                 bool(event.active), bool(event.muted), event.detail
             )
+        elif isinstance(event, BackupFallbackUsed):
+            self.ai_fallback_used.emit(
+                event.primary_label, event.backup_label, event.reason
+            )
 
     # ------------------------------------------ translation events/commands
     def _on_translation_event(self, event) -> None:
@@ -156,7 +178,8 @@ class EngineBridge(QObject):
                 bool(event.cancelled),
                 tuple(event.statuses),
             )
-
+        elif isinstance(event, CatalogChanged):
+            self.translation_catalog_changed.emit(event.snapshot)
     def _call_translation(self, name: str, *args, default=None):
         translation = self._translation
         if translation is None:
@@ -184,8 +207,8 @@ class EngineBridge(QObject):
     def discard_translation_speech(self) -> None:
         self._call_translation("discard_speech")
 
-    def install_translation_model(self, from_code: str, to_code: str) -> None:
-        self._call_translation("install_model", from_code, to_code)
+    def install_translation_model(self, from_code: str, to_code: str, package=None) -> None:
+        self._call_translation("install_model", from_code, to_code, package)
 
     def cancel_translation_install(self, from_code: str, to_code: str) -> None:
         self._call_translation("cancel_install", from_code, to_code)
@@ -196,16 +219,43 @@ class EngineBridge(QObject):
     def refresh_translation_models(self) -> None:
         self._call_translation("refresh_models")
 
+    def refresh_translation_catalog(self) -> None:
+        self._call_translation("refresh_catalog")
+
+    def translation_catalog_snapshot(self):
+        return self._call_translation("catalog_snapshot", default=None)
+
     def translation_model_statuses(self) -> tuple:
         result = self._call_translation("model_statuses", default=())
         return tuple(result or ())
 
-    @staticmethod
-    def translation_languages() -> tuple[tuple[str, str], ...]:
-        return tuple((code, language.label) for code, language in LANGUAGES.items())
+    def translation_languages(self) -> tuple[tuple[str, str], ...]:
+        labels: dict[str, str] = {code: lang.label for code, lang in LANGUAGES.items()}
+        snapshot = self.translation_catalog_snapshot()
+        if snapshot is not None:
+            for code, name in snapshot.languages():
+                labels.setdefault(code, name)
+        for status in self.translation_model_statuses():
+            for code in (str(getattr(status, "from_code", "")), str(getattr(status, "to_code", ""))):
+                if code and code not in labels:
+                    labels[code] = code
+        # Keep stable common languages first, then others alphabetically.
+        order = ["en", "ja"]
+        ordered = [(code, labels[code]) for code in order if code in labels]
+        ordered.extend(
+            sorted(
+                ((code, name) for code, name in labels.items() if code not in order),
+                key=lambda item: (str(item[1]).casefold(), item[0]),
+            )
+        )
+        return tuple(ordered)
 
-    @staticmethod
-    def translation_pairs() -> tuple[tuple[str, str], ...]:
+    def translation_pairs(self) -> tuple[tuple[str, str], ...]:
+        snapshot = self.translation_catalog_snapshot()
+        if snapshot is not None:
+            pairs = tuple(snapshot.pairs())
+            if pairs:
+                return pairs
         return tuple(SUPPORTED_PAIRS)
 
     @staticmethod
@@ -260,6 +310,233 @@ class EngineBridge(QObject):
         store = self._settings_store
         if store is not None:
             store.reset_to_defaults(prefix)
+
+    # ------------------------------------------------- AI connection manager
+    def has_ai_service(self) -> bool:
+        return self._ai_service is not None
+
+    @staticmethod
+    def ai_provider_specs(category: str | None = None) -> tuple:
+        return list_provider_specs(category)  # type: ignore[arg-type]
+
+    @staticmethod
+    def ai_provider_spec(provider_id: str):
+        return get_provider_spec(provider_id)
+
+    def ai_connections(self, category: str | None = None) -> list:
+        svc = self._ai_service
+        if svc is None:
+            return []
+        return svc.list_connections(category)  # type: ignore[arg-type]
+
+    def ai_connection(self, connection_id: str):
+        svc = self._ai_service
+        if svc is None:
+            return None
+        return svc.get_connection(connection_id)
+
+    def active_ai_connection_id(self) -> str | None:
+        svc = self._ai_service
+        if svc is None:
+            return None
+        return svc.active_connection_id()
+
+    def ai_fallback_settings(self) -> tuple[bool, str | None]:
+        svc = self._ai_service
+        if svc is None:
+            return False, None
+        return svc.fallback_settings()
+
+    def add_ai_connection(
+        self,
+        *,
+        name: str,
+        provider_id: str,
+        category: str | None = None,
+        model: str = "",
+        base_url: str = "",
+        account_id: str = "",
+        api_key: str = "",
+        options: dict | None = None,
+        activate: bool = False,
+        last_status: str = "",
+        last_status_message: str = "",
+    ):
+        svc = self._ai_service
+        if svc is None:
+            raise RuntimeError("AI connection service is not available.")
+        saved = svc.add_connection(
+            name=name,
+            provider_id=provider_id,
+            category=category,  # type: ignore[arg-type]
+            model=model,
+            base_url=base_url,
+            account_id=account_id,
+            api_key=api_key,
+            options=options,
+            activate=activate,
+            last_status=last_status,
+            last_status_message=last_status_message,
+        )
+        self.ai_connections_changed.emit()
+        return saved
+
+    def update_ai_connection(
+        self,
+        connection_id: str,
+        *,
+        name: str | None = None,
+        provider_id: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+        account_id: str | None = None,
+        api_key: str | None = None,
+        clear_api_key: bool = False,
+        options: dict | None = None,
+    ):
+        svc = self._ai_service
+        if svc is None:
+            raise RuntimeError("AI connection service is not available.")
+        saved = svc.update_connection(
+            connection_id,
+            name=name,
+            provider_id=provider_id,
+            model=model,
+            base_url=base_url,
+            account_id=account_id,
+            api_key=api_key,
+            clear_api_key=clear_api_key,
+            options=options,
+        )
+        self.ai_connections_changed.emit()
+        return saved
+
+    def delete_ai_connection(self, connection_id: str) -> bool:
+        svc = self._ai_service
+        if svc is None:
+            return False
+        ok = svc.delete_connection(connection_id)
+        if ok:
+            self.ai_connections_changed.emit()
+        return ok
+
+    def activate_ai_connection(self, connection_id: str):
+        svc = self._ai_service
+        if svc is None:
+            raise RuntimeError("AI connection service is not available.")
+        saved = svc.activate_connection(connection_id)
+        self.ai_connections_changed.emit()
+        return saved
+
+    def set_ai_fallback(self, enabled: bool, connection_id: str | None = None) -> None:
+        svc = self._ai_service
+        if svc is None:
+            return
+        svc.set_fallback(enabled, connection_id)
+        self.ai_connections_changed.emit()
+
+    def start_ai_connection_test(
+        self,
+        config: ConnectionConfig,
+        *,
+        api_key: str = "",
+        existing_connection_id: str | None = None,
+        timeout: float = 10.0,
+    ) -> str:
+        req_id = uuid.uuid4().hex[:10]
+        svc = self._ai_service
+        if svc is None or self._closing:
+            self.ai_test_finished.emit(
+                req_id,
+                ConnectionTestResult(
+                    ok=False,
+                    status="not_configured",
+                    message="AI connection service is not available.",
+                ),
+            )
+            return req_id
+
+        def _work() -> None:
+            try:
+                res = svc.test_unsaved_connection(
+                    config,
+                    api_key=api_key,
+                    existing_connection_id=existing_connection_id,
+                    timeout=timeout,
+                )
+            except Exception as exc:
+                res = ConnectionTestResult(
+                    ok=False,
+                    status="error",
+                    message=f"Connection test failed ({type(exc).__name__}).",
+                )
+            if not self._closing:
+                self.ai_test_finished.emit(req_id, res)
+
+        self._ai_executor.submit(_work)
+        return req_id
+
+    def start_ai_saved_test(self, connection_id: str, *, timeout: float = 10.0) -> str:
+        req_id = uuid.uuid4().hex[:10]
+        svc = self._ai_service
+        if svc is None or self._closing:
+            self.ai_test_finished.emit(
+                req_id,
+                ConnectionTestResult(
+                    ok=False,
+                    status="not_configured",
+                    message="AI connection service is not available.",
+                ),
+            )
+            return req_id
+
+        def _work() -> None:
+            try:
+                res = svc.test_saved_connection(connection_id, timeout=timeout)
+            except Exception as exc:
+                res = ConnectionTestResult(
+                    ok=False,
+                    status="error",
+                    message=f"Connection test failed ({type(exc).__name__}).",
+                )
+            if not self._closing:
+                self.ai_connections_changed.emit()
+                self.ai_test_finished.emit(req_id, res)
+
+        self._ai_executor.submit(_work)
+        return req_id
+
+    def start_ai_model_discovery(
+        self,
+        config: ConnectionConfig,
+        *,
+        api_key: str = "",
+        existing_connection_id: str | None = None,
+        timeout: float = 10.0,
+    ) -> str:
+        req_id = uuid.uuid4().hex[:10]
+        svc = self._ai_service
+        if svc is None or self._closing:
+            self.ai_models_discovered.emit(req_id, [], "AI connection service is not available.")
+            return req_id
+
+        def _work() -> None:
+            try:
+                models = svc.discover_models(
+                    config,
+                    api_key=api_key,
+                    existing_connection_id=existing_connection_id,
+                    timeout=timeout,
+                )
+                err_msg = ""
+            except Exception as exc:
+                models = []
+                err_msg = str(exc) or f"Could not load models ({type(exc).__name__})."
+            if not self._closing:
+                self.ai_models_discovered.emit(req_id, models, err_msg)
+
+        self._ai_executor.submit(_work)
+        return req_id
 
     # ------------------------------------------------------------- history
     def set_history(self, history: Sequence[dict]) -> None:
@@ -331,6 +608,11 @@ class EngineBridge(QObject):
         self._assistant.set_system_prompt(str(system_prompt))
 
     def shutdown(self) -> None:
+        self._closing = True
+        try:
+            self._ai_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
         translation_remover = getattr(self._translation, "remove_listener", None)
         if callable(translation_remover):
             try:

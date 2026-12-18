@@ -380,8 +380,8 @@ def test_auto_detect_nepali_fails_unsupported(make_harness):
         ("a" * 11, "auto", "ja", "too_long", "limit is 10"),
         ("こんにちは", "ja", "ja", "same_language", "same"),
         ("こんにちは", "auto", "ja", "same_language", "same"),
-        ("Hello", "auto", "fr", "unsupported", "English ↔ Japanese"),
-        ("Hello", "fr", "ja", "unsupported", "English ↔ Japanese"),
+        ("Hello", "auto", "fr", "unsupported", "not available"),
+        ("Hello", "fr", "ja", "unsupported", "not available"),
     ],
 )
 def test_validation_failures(make_harness, text, source, target, code, fragment):
@@ -830,7 +830,7 @@ def test_invalid_model_pairs_are_rejected_without_backend_call(make_harness):
     finished = h.of(ModelOperationFinished)
     assert [e.action for e in finished] == [MODEL_OP_INSTALL, MODEL_OP_REMOVE]
     assert all(not e.ok for e in finished)
-    assert all("English ↔ Japanese" in e.message for e in finished)
+    assert all("not available" in e.message.lower() for e in finished)
     assert h.translator.install_calls == []
     assert h.translator.remove_calls == []
 

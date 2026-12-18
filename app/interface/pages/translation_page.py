@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -35,6 +36,8 @@ from ..themes.manager import ThemeManager
 _SOURCE_LABELS = ("Auto-detect",)
 _FALLBACK_LANG_LABELS = {"en": "English", "ja": "日本語"}
 _FALLBACK_PAIRS = (("en", "ja"), ("ja", "en"))
+# Catalog rows are expensive widgets; build them lazily in small pages.
+_CATALOG_PAGE_SIZE = 25
 
 _SPEECH_GENERATING = "generating"
 _SPEECH_SPEAKING = "speaking"
@@ -101,6 +104,7 @@ class _ModelRow(QFrame):
         self._mode = "idle"  # idle | installing | removing
         self._cancelling = False
         self._other_busy = False
+        self._configured = False
 
         self.setProperty("inset", "true")
         layout = QVBoxLayout(self)
@@ -138,9 +142,20 @@ class _ModelRow(QFrame):
 
     # ------------------------------------------------------------- public API
     def apply_status(self, status: str, *, version: str = "") -> None:
+        normalized = status if status in (_MODEL_INSTALLED, _MODEL_BROKEN) else "missing"
+        # Model statuses refresh on every page activation; skip no-op rebuilds.
+        if (
+            self._configured
+            and self._mode == "idle"
+            and not self._cancelling
+            and normalized == self._status
+            and version == self._version
+        ):
+            return
+        self._configured = True
         self._mode = "idle"
         self._cancelling = False
-        self._status = status if status in (_MODEL_INSTALLED, _MODEL_BROKEN) else "missing"
+        self._status = normalized
         self._version = version
         self._progress.setVisible(False)
         if self._status == _MODEL_INSTALLED:
@@ -338,6 +353,16 @@ class TranslationPage(QWidget):
         self._model_rows: dict[tuple[str, str], _ModelRow] = {}
         self._active_model_op: tuple[str, str, str] | None = None
         self._model_cancelling = False
+        self._catalog_snapshot = None
+        self._catalog_rows: dict[tuple[str, str], _ModelRow] = {}
+        self._catalog_expanded = False
+        self._catalog_visible_limit = _CATALOG_PAGE_SIZE
+        self._catalog_built_key: tuple | None = None
+        self._lang_options_key: tuple | None = None
+
+        self._catalog_filter_timer = QTimer(self)
+        self._catalog_filter_timer.setSingleShot(True)
+        self._catalog_filter_timer.setInterval(180)
 
         self._copy_timer = QTimer(self)
         self._copy_timer.setSingleShot(True)
@@ -345,6 +370,7 @@ class TranslationPage(QWidget):
 
         self._build_ui()
         self._copy_timer.timeout.connect(self._reset_copy_feedback)
+        self._catalog_filter_timer.timeout.connect(self._rebuild_catalog_rows)
         theme.theme_changed.connect(self._on_theme_changed)
 
         self._set_speech_controls()
@@ -355,6 +381,9 @@ class TranslationPage(QWidget):
             self._apply_model_statuses(())
         else:
             self._apply_model_statuses(self._bridge.translation_model_statuses())
+            snapshot = self._bridge.translation_catalog_snapshot()
+            if snapshot is not None:
+                self.on_catalog_changed(snapshot)
 
     # ------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
@@ -616,6 +645,64 @@ class TranslationPage(QWidget):
         models_layout.addWidget(self._model_notice)
         body.addWidget(self._models_card)
 
+        # Catalog card (lazy network refresh only on explicit user action)
+        self._catalog_card = QFrame(column)
+        self._catalog_card.setProperty("card", "true")
+        catalog_layout = QVBoxLayout(self._catalog_card)
+        catalog_layout.setContentsMargins(18, 14, 18, 14)
+        catalog_layout.setSpacing(10)
+
+        catalog_header = QHBoxLayout()
+        catalog_header.setSpacing(8)
+        catalog_title = QLabel("More models", self._catalog_card)
+        catalog_title.setObjectName("CardTitle")
+        self._catalog_toggle_btn = QPushButton("Browse models", self._catalog_card)
+        self._catalog_toggle_btn.setProperty("variant", "secondary")
+        self._catalog_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._catalog_toggle_btn.clicked.connect(self._on_toggle_catalog_clicked)
+        self._catalog_refresh_btn = QPushButton("Refresh catalog", self._catalog_card)
+        self._catalog_refresh_btn.setProperty("variant", "secondary")
+        self._catalog_refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._catalog_refresh_btn.setIconSize(QSize(15, 15))
+        self._catalog_refresh_btn.clicked.connect(self._on_refresh_catalog_clicked)
+        apply_button_icon(self._catalog_refresh_btn, "download", "secondary", self._theme, 15)
+        catalog_header.addWidget(catalog_title)
+        catalog_header.addStretch(1)
+        catalog_header.addWidget(self._catalog_toggle_btn)
+        catalog_header.addWidget(self._catalog_refresh_btn)
+        catalog_layout.addLayout(catalog_header)
+
+        catalog_hint = QLabel(
+            "Browse the official Argos catalog when online. Downloaded models work offline. "
+            "English ↔ Japanese stays available as the built-in fallback.",
+            self._catalog_card,
+        )
+        catalog_hint.setObjectName("Caption")
+        catalog_hint.setWordWrap(True)
+        catalog_layout.addWidget(catalog_hint)
+
+        self._catalog_search = QLineEdit(self._catalog_card)
+        self._catalog_search.setPlaceholderText("Filter languages or codes (e.g. Spanish, en, zh)…")
+        self._catalog_search.textChanged.connect(self._on_catalog_search_changed)
+        catalog_layout.addWidget(self._catalog_search)
+
+        self._catalog_status = QLabel(
+            "Catalog not loaded yet. Click Refresh catalog to browse more languages.",
+            self._catalog_card,
+        )
+        self._catalog_status.setObjectName("Caption")
+        self._catalog_status.setWordWrap(True)
+        catalog_layout.addWidget(self._catalog_status)
+
+        self._catalog_rows_container = QWidget(self._catalog_card)
+        self._catalog_rows_layout = QVBoxLayout(self._catalog_rows_container)
+        self._catalog_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._catalog_rows_layout.setSpacing(8)
+        # Hidden until the user asks to browse; keeps page activation cheap.
+        self._catalog_rows_container.setVisible(False)
+        catalog_layout.addWidget(self._catalog_rows_container)
+        body.addWidget(self._catalog_card)
+
         body.addStretch(1)
 
         outer.addStretch(1)
@@ -628,6 +715,8 @@ class TranslationPage(QWidget):
     def refresh_models(self) -> None:
         if self._bridge.has_translation():
             self._bridge.refresh_translation_models()
+            # Catalog rows are built lazily; activating the page must stay cheap.
+            self._refresh_language_options()
 
     def is_translating(self) -> bool:
         return self._translating
@@ -807,8 +896,8 @@ class TranslationPage(QWidget):
         pair = (str(getattr(progress, "from_code", "")), str(getattr(progress, "to_code", "")))
         if (active[1], active[2]) != pair:
             return
-        row = self._model_rows.get(pair)
-        if row is not None:
+        row = self._model_rows.get(pair) or self._catalog_rows.get(pair)
+        if isinstance(row, _ModelRow):
             row.set_installing(progress)
 
     def on_model_operation(
@@ -831,6 +920,232 @@ class TranslationPage(QWidget):
         self._show_model_notice(message or "", tone)
         self._update_model_busy_flags()
 
+    # ------------------------------------------------------------- catalog
+    def _on_toggle_catalog_clicked(self) -> None:
+        self._catalog_expanded = not self._catalog_expanded
+        self._catalog_rows_container.setVisible(self._catalog_expanded)
+        self._catalog_toggle_btn.setText(
+            "Hide models" if self._catalog_expanded else "Browse models"
+        )
+        if self._catalog_expanded:
+            self._rebuild_catalog_rows()
+
+    def _on_catalog_search_changed(self, _text: str) -> None:
+        # Typing implies browsing: expand once, then debounce the rebuild.
+        if not self._catalog_expanded:
+            self._catalog_expanded = True
+            self._catalog_rows_container.setVisible(True)
+            self._catalog_toggle_btn.setText("Hide models")
+        self._catalog_visible_limit = _CATALOG_PAGE_SIZE
+        self._catalog_filter_timer.start()
+
+    def _on_refresh_catalog_clicked(self) -> None:
+        if not self._available:
+            return
+        if not self._catalog_expanded:
+            self._catalog_expanded = True
+            self._catalog_rows_container.setVisible(True)
+            self._catalog_toggle_btn.setText("Hide models")
+        self._catalog_refresh_btn.setEnabled(False)
+        self._catalog_status.setText("Loading catalog…")
+        self._bridge.refresh_translation_catalog()
+
+    def on_catalog_changed(self, snapshot) -> None:
+        self._catalog_snapshot = snapshot
+        self._catalog_refresh_btn.setEnabled(self._available)
+        packages = (
+            tuple(getattr(snapshot, "packages", ()) or ())
+            if snapshot is not None
+            else ()
+        )
+        if snapshot is None:
+            message = "Catalog not loaded yet. Click Refresh catalog to browse more languages."
+        else:
+            message = str(getattr(snapshot, "message", "") or "")
+            if not message:
+                message = f"{len(packages)} translation packages available."
+        self._catalog_status.setText(message)
+        self._catalog_toggle_btn.setEnabled(self._available)
+        self._refresh_language_options()
+        if self._catalog_expanded:
+            self._catalog_visible_limit = _CATALOG_PAGE_SIZE
+            self._rebuild_catalog_rows()
+        else:
+            self._catalog_built_key = None
+
+    def _refresh_language_options(self) -> None:
+        languages = self._bridge.translation_languages() or ()
+        labels: dict[str, str] = {}
+        for item in languages:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                labels[str(item[0])] = _short_label(str(item[0]), str(item[1]))
+        if not labels:
+            labels = dict(self._lang_labels)
+        # Keep any already-known labels.
+        for code, label in self._lang_labels.items():
+            labels.setdefault(code, label)
+        self._lang_labels = labels
+
+        # Refilling combo boxes is only needed when the language set changes.
+        key = tuple(sorted(labels.items()))
+        if key == self._lang_options_key:
+            return
+        self._lang_options_key = key
+
+        def refill(combo: QComboBox, *, include_auto: bool) -> None:
+            current = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            if include_auto:
+                combo.addItem("Auto-detect", "auto")
+            for code, label in self._lang_labels.items():
+                combo.addItem(label, code)
+            index = combo.findData(current)
+            if index < 0:
+                index = combo.findData("ja" if not include_auto else "auto")
+            if index < 0 and combo.count():
+                index = 0
+            if index >= 0:
+                combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+
+        refill(self._source_combo, include_auto=True)
+        refill(self._target_combo, include_auto=False)
+
+    def _clear_catalog_rows(self) -> None:
+        while self._catalog_rows_layout.count():
+            item = self._catalog_rows_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._catalog_rows.clear()
+
+    def _on_catalog_show_more(self) -> None:
+        self._catalog_visible_limit += _CATALOG_PAGE_SIZE
+        self._rebuild_catalog_rows()
+
+    def _rebuild_catalog_rows(self) -> None:
+        # Never build catalog widgets while collapsed; page activation is cheap.
+        if not self._catalog_expanded:
+            self._catalog_built_key = None
+            return
+        snapshot = self._catalog_snapshot
+        packages = list(getattr(snapshot, "packages", ()) or ()) if snapshot is not None else []
+        query = str(self._catalog_search.text() or "").strip().lower()
+        key = (
+            str(getattr(snapshot, "fetched_at", "") or ""),
+            len(packages),
+            query,
+            self._catalog_visible_limit,
+        )
+        if key == self._catalog_built_key:
+            return
+        self._catalog_built_key = key
+        self._clear_catalog_rows()
+        if query:
+            filtered = []
+            for pkg in packages:
+                hay = " ".join(
+                    [
+                        str(getattr(pkg, "from_code", "")),
+                        str(getattr(pkg, "to_code", "")),
+                        str(getattr(pkg, "from_name", "")),
+                        str(getattr(pkg, "to_name", "")),
+                        str(getattr(pkg, "direction_label", "")),
+                    ]
+                ).lower()
+                if query in hay:
+                    filtered.append(pkg)
+            packages = filtered
+        # Show installed/pinned-relevant entries first, then others.
+        statuses = {
+            (str(getattr(item, "from_code", "")), str(getattr(item, "to_code", ""))): item
+            for item in (self._model_statuses or ())
+        }
+
+        def sort_key(pkg):
+            pair = (str(getattr(pkg, "from_code", "")), str(getattr(pkg, "to_code", "")))
+            status = statuses.get(pair)
+            installed = bool(status is not None and getattr(status, "installed", False))
+            broken = bool(status is not None and getattr(status, "broken", False))
+            pinned = bool(getattr(pkg, "pinned", False))
+            return (0 if broken else 1 if installed else 2 if pinned else 3, str(getattr(pkg, "from_name", "")).casefold(), str(getattr(pkg, "to_name", "")).casefold())
+
+        packages.sort(key=sort_key)
+        shown = packages[: self._catalog_visible_limit]
+        if not shown:
+            empty = QLabel(
+                "No catalog models match this filter." if query else "No catalog loaded yet.",
+                self._catalog_rows_container,
+            )
+            empty.setObjectName("Caption")
+            empty.setWordWrap(True)
+            self._catalog_rows_layout.addWidget(empty)
+            self._catalog_rows[("__empty__", "")] = empty  # type: ignore[assignment]
+            return
+
+        for pkg in shown:
+            from_code = str(getattr(pkg, "from_code", ""))
+            to_code = str(getattr(pkg, "to_code", ""))
+            pair = (from_code, to_code)
+            label = str(getattr(pkg, "direction_label", None) or f"{from_code} → {to_code}")
+            size = int(getattr(pkg, "download_bytes", 0) or 0)
+            version = str(getattr(pkg, "version", "") or "")
+            meta = []
+            if version:
+                meta.append(f"v{version}")
+            if size > 0:
+                meta.append(f"{size / _MB:.1f} MB")
+            if bool(getattr(pkg, "pinned", False)):
+                meta.append("built-in fallback")
+            if meta:
+                label = f"{label}  ·  {' · '.join(meta)}"
+            row = _ModelRow(self._theme, from_code, to_code, label, self._catalog_rows_container)
+            row.install_requested.connect(self._on_catalog_install_requested)
+            row.cancel_requested.connect(self._on_cancel_requested)
+            row.remove_requested.connect(self._on_remove_requested)
+            self._catalog_rows[pair] = row
+            self._catalog_rows_layout.addWidget(row)
+            status = statuses.get(pair)
+            if status is None:
+                row.apply_status("missing")
+            else:
+                row.apply_status(
+                    str(getattr(status, "status", "missing")),
+                    version=str(getattr(status, "version", "") or ""),
+                )
+            active = self._active_model_op
+            if active is not None and pair != (active[1], active[2]):
+                row.set_other_busy(True)
+
+        remaining = len(packages) - len(shown)
+        if remaining > 0:
+            more = QPushButton(
+                f"Show {min(remaining, _CATALOG_PAGE_SIZE)} more ({remaining} remaining)",
+                self._catalog_rows_container,
+            )
+            more.setProperty("variant", "ghost")
+            more.setCursor(Qt.CursorShape.PointingHandCursor)
+            more.clicked.connect(self._on_catalog_show_more)
+            self._catalog_rows_layout.addWidget(more)
+        self._update_model_busy_flags()
+
+    def _on_catalog_install_requested(self, from_code: str, to_code: str) -> None:
+        if not self._available or self._active_model_op is not None:
+            return
+        snapshot = self._catalog_snapshot
+        package = snapshot.find(from_code, to_code) if snapshot is not None else None
+        pair = (from_code, to_code)
+        row = self._catalog_rows.get(pair) or self._model_rows.get(pair)
+        if row is None:
+            return
+        self._active_model_op = ("install", from_code, to_code)
+        self._model_cancelling = False
+        self._model_notice.setVisible(False)
+        row.set_installing(None)
+        self._update_model_busy_flags()
+        self._bridge.install_translation_model(from_code, to_code, package)
+
     # ------------------------------------------------------------- model logic
     def _apply_model_statuses(self, statuses) -> None:
         statuses = tuple(statuses or ())
@@ -849,6 +1164,24 @@ class TranslationPage(QWidget):
             (str(getattr(item, "from_code", "")), str(getattr(item, "to_code", ""))): item
             for item in statuses
         }
+        # Add rows for installed/broken catalog models not in the fixed list.
+        for pair, item in by_pair.items():
+            if pair in self._model_rows:
+                continue
+            status = str(getattr(item, "status", "missing"))
+            if status not in (_MODEL_INSTALLED, _MODEL_BROKEN):
+                continue
+            from_code, to_code = pair
+            direction = (
+                f"{self._lang_labels.get(from_code, from_code)} → "
+                f"{self._lang_labels.get(to_code, to_code)}"
+            )
+            row = _ModelRow(self._theme, from_code, to_code, direction, self._models_rows_container)
+            row.install_requested.connect(self._on_install_requested)
+            row.cancel_requested.connect(self._on_cancel_requested)
+            row.remove_requested.connect(self._on_remove_requested)
+            self._models_rows_container.layout().addWidget(row)
+            self._model_rows[pair] = row
         active_target = None
         if self._active_model_op is not None:
             active_target = (self._active_model_op[1], self._active_model_op[2])
@@ -863,11 +1196,28 @@ class TranslationPage(QWidget):
                     str(getattr(item, "status", "missing")),
                     version=str(getattr(item, "version", "") or ""),
                 )
+        # Keep catalog rows in sync with installed status.
+        for pair, row in self._catalog_rows.items():
+            if not isinstance(row, _ModelRow):
+                continue
+            if active_target is not None and pair == active_target:
+                continue
+            item = by_pair.get(pair)
+            if item is None:
+                row.apply_status("missing")
+            else:
+                row.apply_status(
+                    str(getattr(item, "status", "missing")),
+                    version=str(getattr(item, "version", "") or ""),
+                )
+        self._refresh_language_options()
         self._update_model_busy_flags()
 
     def _update_model_busy_flags(self) -> None:
         active = self._active_model_op
-        for pair, row in self._model_rows.items():
+        for pair, row in list(self._model_rows.items()) + list(self._catalog_rows.items()):
+            if not isinstance(row, _ModelRow):
+                continue
             if active is None:
                 row.set_other_busy(False)
             elif pair == (active[1], active[2]):
@@ -890,15 +1240,19 @@ class TranslationPage(QWidget):
         if not self._available or self._active_model_op is not None:
             return
         pair = (from_code, to_code)
-        row = self._model_rows.get(pair)
-        if row is None:
+        row = self._model_rows.get(pair) or self._catalog_rows.get(pair)
+        if row is None or not isinstance(row, _ModelRow):
             return
         self._active_model_op = ("install", from_code, to_code)
         self._model_cancelling = False
         self._model_notice.setVisible(False)
         row.set_installing(None)
         self._update_model_busy_flags()
-        self._bridge.install_translation_model(from_code, to_code)
+        package = None
+        snapshot = self._catalog_snapshot
+        if snapshot is not None:
+            package = snapshot.find(from_code, to_code)
+        self._bridge.install_translation_model(from_code, to_code, package)
 
     def _on_cancel_requested(self, from_code: str, to_code: str) -> None:
         active = self._active_model_op
@@ -913,14 +1267,16 @@ class TranslationPage(QWidget):
     def _on_remove_requested(self, from_code: str, to_code: str) -> None:
         if not self._available or self._active_model_op is not None:
             return
-        if (from_code, to_code) not in self._model_rows:
+        pair = (from_code, to_code)
+        row = self._model_rows.get(pair) or self._catalog_rows.get(pair)
+        if not isinstance(row, _ModelRow):
             return
         label = self._direction_text(from_code, to_code)
         confirmed = ConfirmDialog.ask(
             self,
             "Remove offline model",
             f"Remove the {label} offline translation model? "
-            "You will need internet to download it again (~115 MB).",
+            "You will need internet to download it again if you want it back.",
             confirm_text="Remove",
             cancel_text="Cancel",
             destructive=True,
@@ -930,7 +1286,6 @@ class TranslationPage(QWidget):
         self._active_model_op = ("remove", from_code, to_code)
         self._model_cancelling = False
         self._model_notice.setVisible(False)
-        row = self._model_rows[(from_code, to_code)]
         row.set_removing()
         self._update_model_busy_flags()
         self._bridge.remove_translation_model(from_code, to_code)
@@ -1010,5 +1365,10 @@ class TranslationPage(QWidget):
             apply_button_icon(self._copy_btn, "check", "success", self._theme, 15)
         else:
             apply_button_icon(self._copy_btn, "copy", "secondary", self._theme, 15)
+        if hasattr(self, "_catalog_refresh_btn"):
+            apply_button_icon(self._catalog_refresh_btn, "download", "secondary", self._theme, 15)
         for row in self._model_rows.values():
             row.refresh_icon(self._theme)
+        for row in getattr(self, "_catalog_rows", {}).values():
+            if isinstance(row, _ModelRow):
+                row.refresh_icon(self._theme)

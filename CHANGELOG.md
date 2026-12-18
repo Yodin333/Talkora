@@ -6,6 +6,25 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added / Changed - 2026-12-18 (Stage 7.5 Part B - translation model catalog)
+
+- **Argos package catalog:** added `app/translation/catalog.py` for lazy official Argos index fetch + local cache (`translation/catalog/index.json`) with best-effort package size discovery (HTTP HEAD) and offline pinned en<->ja fallback when refresh is unavailable.
+- **Broader offline translation directions:** `ArgosTranslator` now supports installing/removing/translating catalog-provided language pairs (not only pinned en<->ja) while keeping filesystem status checks and staged download/verify/install/cancel/remove safety. Pinned en<->ja specs remain built in.
+- **Manager/UI catalog flow:** `TranslationManager` exposes cached catalog snapshot + explicit refresh command and accepts catalog package specs for install; `EngineBridge`/`MainWindow` forward catalog events; `TranslationPage` adds a "More models" catalog browser (refresh/filter/install/remove) and dynamic source/target language selection from known/installed/catalog languages.
+- **Auto-detect remains honest:** source auto-detect still uses Unicode/script rules for English/Japanese only; unsupported/ambiguous scripts require manual source selection. No silent language guess.
+- **Translation page performance fix:** opening the Translation page no longer rebuilds the catalog list. Catalog rows build only when the user expands "Browse models", refreshes the catalog, or types a filter (debounced), 25 rows at a time with "Show more"; unchanged model statuses and language lists skip redundant widget/icon work.
+- **Tests:** added `tests/unit/test_translation_catalog.py` and `tests/unit/test_translation_manager_catalog.py`; updated translation manager/UI tests for new catalog-aware behavior. Full suite: **293 passed**.
+
+### Added / Changed ? 2026-12-18 (Stage 7.5 Part A ? AI provider & connection management)
+
+- **Provider-agnostic AI backend:** extended `ChatProvider` with capabilities/model discovery/connection test/close; added shared HTTP/SSE/error-redaction helpers; added OpenAI-compatible `httpx` adapter (SSE streaming, `/models`, test) plus Ollama, Google Gemini, Cohere v2, and Cloudflare Workers AI adapters; added `ProviderSpec` catalog separated into Online/Local providers and provider factory.
+- **Runtime switching & fallback:** added `ActiveConnectionManager` + `UnifiedAIService` with hot-swappable active provider and optional single-hop backup fallback (disabled by default); fallback usage emits a safe `BackupFallbackUsed` event and assistant notice.
+- **Secure saved connections:** added Windows DPAPI secret protector (`app/storage/secrets.py`), SQLite schema v2 `ai_connections` table, and `AIConnectionStore` CRUD/active/fallback/test-status persistence. Legacy Groq/custom env/settings are migrated once without making Groq mandatory. API keys are never shown after save and are not stored in plaintext.
+- **Settings UI redesign:** Settings ? AI now has separate Online APIs / Local APIs sections, saved connection cards, Add/Edit connection dialog (provider-specific fields, model refresh/manual entry, Test Connection), Activate/Delete actions, and optional Backup Fallback controls. Privacy note updated for DPAPI-stored keys.
+- **Bridge/bootstrap wiring:** `EngineBridge` exposes AI connection management async operations/signals; bootstrap wires DB/store/manager/service; assistant closes provider on shutdown.
+- **Dependencies/tests:** added explicit `httpx==0.29.0` dependency; added provider adapter/storage/service/UI smoke tests (total 288 passed).
+
+
 ### Fixed — 2026-12-18 (Personal memory injection into chat & voice turns)
 
 - **Injected personal memories into AI requests:** Added `format_system_prompt()` and `memories` parameter to `build_messages()` in `app/ai/prompts.py`, added `memory_provider` / `set_memory_provider()` / `_snapshot_memories()` to `Assistant` (`app/core/assistant.py`), and wired `memory_store.get_all_memories_text` in `app/core/bootstrap.py`. Enabled memories saved on the Memory page now take effect immediately on the next chat or voice turn without restart.

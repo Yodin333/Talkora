@@ -1,16 +1,16 @@
 # Development Status
 
 **Last updated:** 2026-12-18
-**Current stage:** Stages 0 + 1 + 2 + 3 + 3.5 + 4 + 5 + 6 + **7 (Settings & personalization)** **implemented & verified** → next: **Stage 7.5 (Providers & translation catalog)**
+**Current stage:** Stages 0-7 complete; **Stage 7.5 Part A + Part B (AI provider management + translation model catalog) committed / verified (293 tests; real GUI/network/restart smoke passed 2026-12-18)**; next: Stage 8 performance/error-hardening work.
 **Pending user input:** none blocking. Human hardware checks still
 recommended: speak to Voice mode with the real microphone, try the wake word
-with real room noise, and compare barge-in on headphones vs laptop speakers
-(see `TESTING.md`).
-**Roadmap note (2026-12-18, D-027):** Stage 7 now includes custom
-instructions/reply language and selectable Kokoro voices; a new **Stage 7.5**
-adds OpenAI-compatible custom/local (user-run Ollama/LM Studio) AI providers
-with DPAPI-encrypted key management and a browsable/downloadable Argos
-translation model catalog.
+with real room noise, compare barge-in on headphones vs laptop speakers, and
+do a real GUI smoke for Settings -> AI provider add/test/activate (see `TESTING.md`).
+**Roadmap note (2026-12-18, D-027):** Stage 7 added custom instructions/reply
+language and selectable Kokoro voices. Stage 7.5 Part A adds multi-provider
+saved connections (Online/Local), DPAPI-encrypted API keys, model discovery,
+connection tests, hot-switching and optional single-hop backup fallback.
+Part B will add a browsable/downloadable Argos translation model catalog.
 
 ### Stage 7 — Settings & personalization (complete)
 - **SettingsStore** (`app/core/settings.py`): PySide6-free persistent settings backed by `app_settings` SQLite table. 30+ settings with validation, defaults, sections (General, AI, Voice, Performance, Privacy). Thread-safe with in-memory cache, atomic multi-set, JSON import/export, section reset.
@@ -54,6 +54,14 @@ translation model catalog.
 - **Code separation:** PySide6-free `app/translation/{errors.py, language_detector.py, translator.py, translation_manager.py}`; `TranslationPage` + `EngineBridge` forwarding only. Single shared `TTSManager` + `AudioManager` created in `bootstrap` and shared by `Assistant` and `TranslationManager` with cross-feature speech preemption.
 - **Text-first & click-only speech:** results arrive as text with no autoplay; speaker button generates/replays speech (`jf_alpha` / `lang='j'` for Japanese, `af_heart` / `lang='a'` for English), shows loading/playing state, stops when leaving the page, and discards cache on Clear or new translation.
 - **Verification (2026-12-17):** **218 pytest passed** (+108 new tests) + `compileall` clean; real offline verification with both official v1.1 models installed in `%LOCALAPPDATA%\PersonalAI\translation` and network sockets blocked passed (`en→ja` 5.25 s cold, `ja→en` 0.62 s warm; `jf_alpha` 3.65 s audio in 68.33 s cold worker, 0.016 s cache replay; `af_heart` 2.10 s audio in 11.86 s; Groq/Assistant untouched, zero leftover WAVs).
+
+### Stage 7.5 Part A ? AI provider & connection management (committed, verified)
+- **Provider-agnostic backend:** `ChatProvider` now exposes capabilities/model discovery/test/close; adapters include OpenAI-compatible (`httpx`, SSE streaming), Ollama, Google Gemini, Cohere v2, and Cloudflare Workers AI. `ProviderSpec` catalog separates Online and Local providers; `factory.py` builds providers from saved `ConnectionConfig`.
+- **Runtime:** `ActiveConnectionManager` + `UnifiedAIService` support hot-swapping the active connection and an optional single-hop backup fallback (disabled by default). Fallback usage is surfaced as a safe event/notice.
+- **Secure persistence:** `app/storage/secrets.py` encrypts API keys with Windows DPAPI (CurrentUser). `app/storage/connections.py` stores connections in SQLite schema v2 (`ai_connections`) with active/fallback selection and last test status. Legacy Groq/custom env/settings are migrated once.
+- **Settings UI:** Settings ? AI has separate Online APIs / Local APIs sections, saved-connection cards, Add/Edit dialog (dynamic fields, model refresh/manual entry, Test Connection), Activate/Delete, and optional Backup fallback controls. Privacy note reflects DPAPI key storage.
+- **Bridge/core wiring:** `EngineBridge` exposes async connection CRUD/test/discovery/activate/fallback; bootstrap wires DB/store/manager/service; assistant closes active provider on shutdown. Forbidden engine strings remain absent from `app/interface/main_window.py` and `app/interface/bridge.py`.
+- **Verification:** `.env\Scripts\python.exe -m compileall -q app tests` passed; `pytest -q` passed (**288 passed**). Real GUI/network provider smoke still recommended.
 
 ## Summary
 
@@ -118,9 +126,9 @@ Stage 7, optimization Stage 8.
 | `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; stops translation speech when leaving Translation page; wires Voice/Settings wake & push-to-talk controls to bridge commands and wake/mic signals back to both pages; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
 | `app/interface/components/` | `ChatComposer` reply-mode toggle “Text only / Text + voice” (default text-only, disabled while busy) with `volume-2` icon; `Sidebar` entry `"translation"` (`languages` icon, `Ctrl+3`), footer updated to offline translation + `v0.1.0 · Stage 3.5 offline translation`; `TopBar` “Chat & voice live” |
 | `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | `styles.py` adds translation panels/progress/notice QSS; `assets/icons/` now 31 SVGs (+`languages`, `arrow-left-right`, `download`); History/Memory/Activity still sample data |
-| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (37), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (16), `test_wake_word.py` (12), `test_assistant_wake.py` (11) — storage integration covered by UI/integration tests |
+| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (37), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (17), `test_wake_word.py` (12), `test_assistant_wake.py` (11) — storage integration covered by UI/integration tests |
 | `tests/integration/` | `test_ui_engine_integration.py` (14: 6 chat/voice + 6 translation/preemption + 1 Stage 5 wake UI path + 1 Stage 6 storage path) — real MainWindow + EngineBridge + Assistant + TranslationManager with fakes |
-| `.env` | Exists locally (git-ignored, never committed): `GROQ_API_KEY` copied from the prototype after explicit user approval (2026-12-17); only `.env.example` is tracked |
+| `.env` | Local only (git-ignored, never committed). Do not copy secrets from the prototypes or print/log their values; only `.env.example` is tracked |
 | Original prototypes | Untouched (read-only references) |
 
 ## Stage 3 — what works

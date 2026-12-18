@@ -197,6 +197,7 @@ class MainWindow(QMainWindow):
         self._bridge.translation_models_changed.connect(translation.on_models_changed)
         self._bridge.translation_model_progress.connect(translation.on_model_progress)
         self._bridge.translation_model_operation.connect(translation.on_model_operation)
+        self._bridge.translation_catalog_changed.connect(translation.on_catalog_changed)
 
         self._bridge.set_history(chat.history())
 

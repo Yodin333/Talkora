@@ -1,4 +1,8 @@
-"""Lazy, offline-safe wrapper around Argos Translate (English ↔ Japanese only).
+"""Lazy, offline-safe wrapper around Argos Translate.
+
+English ↔ Japanese remains the pinned offline fallback. Additional directions
+can be installed from catalog-provided package specs; translation still runs
+fully offline once a package is installed.
 
 Design notes
 ------------
@@ -39,7 +43,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 from .errors import (
     ModelNotInstalledError,
@@ -48,7 +52,7 @@ from .errors import (
     TranslationFailedError,
     UnsupportedLanguageError,
 )
-from .language_detector import SUPPORTED_PAIRS, pair_key, pair_label
+from .language_detector import SUPPORTED_CODES, pair_key, pair_label
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +69,7 @@ STAGE_DONE = "done"
 _DOWNLOAD_CHUNK = 64 * 1024
 _MAX_EXTRACTED_BYTES = 1_500_000_000
 _HTTP_TIMEOUT_S = 30.0
+_LANG_CODE_RE = re.compile(r"^[A-Za-z]{2,10}(?:[-_][A-Za-z0-9]{1,10})*$")
 
 
 @dataclass(frozen=True)
@@ -188,9 +193,11 @@ def _inspect_package_dir(
         return None
     if not isinstance(metadata, dict):
         return None
-    from_code = str(metadata.get("from_code") or "")
-    to_code = str(metadata.get("to_code") or "")
-    if (from_code, to_code) not in SUPPORTED_PAIRS:
+    from_code = str(metadata.get("from_code") or "").strip().lower()
+    to_code = str(metadata.get("to_code") or "").strip().lower()
+    if not _LANG_CODE_RE.match(from_code) or not _LANG_CODE_RE.match(to_code):
+        return None
+    if from_code == to_code:
         return None
     if expected_pair is not None and (from_code, to_code) != expected_pair:
         return None
@@ -338,7 +345,7 @@ def _safe_member_parts(name: str) -> tuple[str, ...]:
 
 
 class ArgosTranslator:
-    """Offline English ↔ Japanese translator backed by Argos Translate."""
+    """Offline translator backed by Argos Translate with pinned en↔ja fallback."""
 
     def __init__(
         self,
@@ -346,6 +353,7 @@ class ArgosTranslator:
         *,
         specs: tuple[ModelSpec, ...] | None = None,
         opener: Callable[..., Any] | None = None,
+        known_codes: Iterable[str] | None = None,
     ) -> None:
         self._root = Path(translation_dir)
         self._data_home = self._root / "argos-data"
@@ -363,6 +371,11 @@ class ArgosTranslator:
             (spec.from_code, spec.to_code): spec for spec in self._specs
         }
         self._opener = opener or urllib.request.urlopen
+        self._known_codes: set[str] = {
+            str(code).strip().lower()
+            for code in (known_codes if known_codes is not None else SUPPORTED_CODES)
+            if str(code).strip()
+        }
         self._lock = threading.RLock()
         self._argos_ready = False
         self._argos_translate: Any = None
@@ -395,15 +408,74 @@ class ArgosTranslator:
     def downloads_dir(self) -> Path:
         return self._downloads_dir
 
-    def _spec_for(self, from_code: str, to_code: str) -> ModelSpec:
-        spec = self._specs_by_pair.get((from_code, to_code))
-        if spec is None:
-            raise UnsupportedLanguageError(
-                "Only English ↔ Japanese offline translation is supported."
+    def known_codes(self) -> tuple[str, ...]:
+        """Known language codes: pinned + installed + catalog-provided codes."""
+        codes = set(self._known_codes)
+        for spec in self._specs:
+            codes.update((spec.from_code, spec.to_code))
+        for from_code, to_code in self._all_installed_pairs():
+            codes.update((from_code, to_code))
+        return tuple(sorted(codes))
+
+    def set_known_codes(self, codes: Iterable[str]) -> None:
+        """Add catalog language codes so manual selection can use them."""
+        with self._lock:
+            self._known_codes.update(
+                str(code).strip().lower() for code in codes if str(code).strip()
             )
-        return spec
+
+    def _validate_pair(self, from_code: str, to_code: str) -> None:
+        from_code = str(from_code or "").strip().lower()
+        to_code = str(to_code or "").strip().lower()
+        known = set(self.known_codes())
+        if from_code == to_code or from_code not in known or to_code not in known:
+            raise UnsupportedLanguageError(
+                "That language direction is not available. Refresh the model "
+                "catalog or choose an installed language."
+            )
+
+    def _spec_for(
+        self,
+        from_code: str,
+        to_code: str,
+        spec: ModelSpec | None = None,
+    ) -> ModelSpec:
+        pair = (from_code, to_code)
+        if spec is not None:
+            if (spec.from_code, spec.to_code) != pair:
+                raise ModelOperationError(
+                    "The selected package does not match the requested language direction."
+                )
+            self._known_codes.update(pair)
+            return spec
+        pinned = self._specs_by_pair.get(pair)
+        if pinned is not None:
+            return pinned
+        raise UnsupportedLanguageError(
+            "Choose a package from the model catalog before installing this direction."
+        )
 
     # ---------------------------------------------------------------- status
+    def _all_installed_pairs(self) -> set[tuple[str, str]]:
+        if not self._packages_dir.is_dir():
+            return set()
+        result: set[tuple[str, str]] = set()
+        try:
+            entries = sorted(self._packages_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return result
+        for entry in entries:
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            info = _inspect_package_dir(entry)
+            if info is not None:
+                result.add((info[0], info[1]))
+        return result
+
+    def installed_pairs(self) -> tuple[tuple[str, str], ...]:
+        """Language directions with package metadata present on disk."""
+        return tuple(sorted(self._all_installed_pairs()))
+
     def _matching_dirs(self, from_code: str, to_code: str) -> list[Path]:
         if not self._packages_dir.is_dir():
             return []
@@ -421,8 +493,8 @@ class ArgosTranslator:
         return result
 
     def status(self, from_code: str, to_code: str) -> ModelStatus:
-        if (from_code, to_code) not in SUPPORTED_PAIRS:
-            return ModelStatus(from_code, to_code, MODEL_MISSING)
+        from_code = str(from_code or "").strip().lower()
+        to_code = str(to_code or "").strip().lower()
         dirs = self._matching_dirs(from_code, to_code)
         broken_dir = ""
         for directory in dirs:
@@ -445,7 +517,15 @@ class ArgosTranslator:
         return ModelStatus(from_code, to_code, MODEL_MISSING)
 
     def statuses(self) -> tuple[ModelStatus, ...]:
-        return tuple(self.status(spec.from_code, spec.to_code) for spec in self._specs)
+        """Pinned fallback pairs first, then any installed catalog directions."""
+        result: list[ModelStatus] = [
+            self.status(spec.from_code, spec.to_code) for spec in self._specs
+        ]
+        pinned = {(spec.from_code, spec.to_code) for spec in self._specs}
+        for from_code, to_code in sorted(self._all_installed_pairs()):
+            if (from_code, to_code) not in pinned:
+                result.append(self.status(from_code, to_code))
+        return tuple(result)
 
     # -------------------------------------------------------- Argos lazy init
     def _configure_environment(self) -> None:
@@ -524,10 +604,9 @@ class ArgosTranslator:
 
     # ------------------------------------------------------------ translation
     def translate(self, text: str, from_code: str, to_code: str) -> str:
-        if (from_code, to_code) not in SUPPORTED_PAIRS:
-            raise UnsupportedLanguageError(
-                "Only English ↔ Japanese offline translation is supported."
-            )
+        from_code = str(from_code or "").strip().lower()
+        to_code = str(to_code or "").strip().lower()
+        self._validate_pair(from_code, to_code)
         with self._lock:
             status = self.status(from_code, to_code)
             if status.status != MODEL_INSTALLED:
@@ -556,10 +635,13 @@ class ArgosTranslator:
         from_code: str,
         to_code: str,
         *,
+        spec: ModelSpec | None = None,
         progress: Callable[[InstallProgress], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> ModelStatus:
-        spec = self._spec_for(from_code, to_code)
+        from_code = str(from_code or "").strip().lower()
+        to_code = str(to_code or "").strip().lower()
+        selected = self._spec_for(from_code, to_code, spec)
         report = progress or (lambda _p: None)
 
         def check_cancel() -> None:
@@ -570,21 +652,25 @@ class ArgosTranslator:
         if current.status == MODEL_INSTALLED:
             report(
                 InstallProgress(
-                    from_code, to_code, STAGE_DONE, spec.download_bytes, spec.download_bytes
+                    from_code, to_code, STAGE_DONE, selected.download_bytes, selected.download_bytes
                 )
             )
             return current
 
         check_cancel()
         self._ensure_dirs()
-        part_path = self._downloads_dir / f"{spec.filename}.part"
-        zip_path = self._downloads_dir / spec.filename
+        part_path = self._downloads_dir / f"{selected.filename}.part"
+        zip_path = self._downloads_dir / selected.filename
         staging_dir: Path | None = None
         installed_ok = False
-        report(InstallProgress(from_code, to_code, STAGE_CONNECTING, 0, spec.download_bytes))
+        report(
+            InstallProgress(
+                from_code, to_code, STAGE_CONNECTING, 0, selected.download_bytes
+            )
+        )
         try:
             total = self._download_archive(
-                spec, part_path, report, cancel_event, check_cancel
+                selected, part_path, report, cancel_event, check_cancel
             )
             check_cancel()
             report(
@@ -593,7 +679,7 @@ class ArgosTranslator:
                 )
             )
             staging_dir, package_source = self._stage_archive(
-                part_path, spec, cancel_event, check_cancel
+                part_path, selected, cancel_event, check_cancel
             )
             check_cancel()
 
@@ -602,7 +688,7 @@ class ArgosTranslator:
                 # Replace any broken/older directory for the same direction.
                 for old_dir in self._matching_dirs(from_code, to_code):
                     self._remove_dir_locked(old_dir)
-                final_dir = self._packages_dir / spec.dir_name
+                final_dir = self._packages_dir / selected.dir_name
                 if final_dir.exists():
                     self._remove_dir_locked(final_dir)
                 shutil.move(str(package_source), str(final_dir))
@@ -813,10 +899,9 @@ class ArgosTranslator:
 
     # ---------------------------------------------------------------- remove
     def remove_model(self, from_code: str, to_code: str) -> ModelStatus:
-        if (from_code, to_code) not in SUPPORTED_PAIRS:
-            raise UnsupportedLanguageError(
-                "Only English ↔ Japanese offline translation is supported."
-            )
+        from_code = str(from_code or "").strip().lower()
+        to_code = str(to_code or "").strip().lower()
+        self._validate_pair(from_code, to_code)
         spec = self._specs_by_pair.get((from_code, to_code))
         with self._lock:
             dirs = self._matching_dirs(from_code, to_code)
@@ -829,9 +914,12 @@ class ArgosTranslator:
                 dirs.append(canonical)
             for directory in dirs:
                 self._remove_dir_locked(directory)
-            if spec is not None:
-                self._unlink_quietly(self._downloads_dir / f"{spec.filename}.part")
-                self._unlink_quietly(self._downloads_dir / spec.filename)
+            prefix = f"translate-{from_code}_{to_code}-"
+            try:
+                for artifact in self._downloads_dir.glob(f"{prefix}*.argosmodel*"):
+                    self._unlink_quietly(artifact)
+            except OSError:
+                pass
             self._clear_argos_caches(collect=True)
             return self.status(from_code, to_code)
 

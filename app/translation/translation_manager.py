@@ -1,4 +1,4 @@
-"""Orchestrator for offline English ↔ Japanese translation and click-only speech.
+"""Orchestrator for offline translation and click-only speech.
 
 PySide6-free. Mirrors the threading model used by :class:`app.core.assistant.Assistant`:
 
@@ -26,6 +26,7 @@ PySide6-free. Mirrors the threading model used by :class:`app.core.assistant.Ass
 
 from __future__ import annotations
 
+import inspect
 import itertools
 import logging
 import queue
@@ -37,19 +38,16 @@ from typing import Any, Callable, Union
 
 from app.voice.errors import PlaybackError, TTSCancelled, TTSError, VoiceError
 
+from .catalog import CatalogPackage, CatalogSnapshot, PackageCatalog
 from .errors import (
     EmptyTextError,
     ModelNotInstalledError,
     ModelOperationCancelled,
+    ModelOperationError,
     TranslationError,
     UnsupportedLanguageError,
 )
-from .language_detector import (
-    SUPPORTED_CODES,
-    SUPPORTED_PAIRS,
-    detect_language,
-    pair_label,
-)
+from .language_detector import SUPPORTED_CODES, detect_language, pair_label
 from .translator import (
     MODEL_BROKEN,
     InstallProgress,
@@ -83,6 +81,7 @@ _CMD_INSTALL_MODEL = "install_model"
 _CMD_CANCEL_INSTALL = "cancel_install"
 _CMD_REMOVE_MODEL = "remove_model"
 _CMD_REFRESH_MODELS = "refresh_models"
+_CMD_REFRESH_CATALOG = "refresh_catalog"
 _CMD_SHUTDOWN = "shutdown"
 
 _PLAYBACK_START_GRACE_S = 0.15
@@ -148,6 +147,13 @@ class ModelOperationFinished:
     statuses: tuple[ModelStatus, ...] = ()
 
 
+@dataclass(frozen=True)
+class CatalogChanged:
+    """Result of a lazy Argos package-index refresh (may be cached/offline)."""
+
+    snapshot: CatalogSnapshot | None
+
+
 TranslationEvent = Union[
     TranslationStarted,
     TranslationCompleted,
@@ -156,6 +162,7 @@ TranslationEvent = Union[
     ModelStatusChanged,
     ModelInstallProgress,
     ModelOperationFinished,
+    CatalogChanged,
 ]
 
 
@@ -183,6 +190,7 @@ class TranslationManager:
         translator: TranslatorBackend,
         audio: Any,
         tts: Any,
+        catalog: PackageCatalog | None = None,
         stop_other_speech: Callable[[], None] | None = None,
         poll_interval_s: float = 0.02,
         command_queue_size: int = 32,
@@ -191,6 +199,7 @@ class TranslationManager:
         self._translator = translator
         self._audio = audio
         self._tts = tts
+        self._catalog = catalog
         self._stop_other_speech = stop_other_speech
         self._poll_interval_s = max(0.005, float(poll_interval_s))
         self._max_text_chars = max(1, int(max_text_chars))
@@ -241,6 +250,16 @@ class TranslationManager:
         self._speech_detail = ""
         self._cache: _SpeechCache | None = None
 
+        # Catalog state (cached only; network access is always explicit).
+        self._catalog_snapshot: CatalogSnapshot | None = None
+        self._catalog_job: tuple[threading.Event, threading.Thread] | None = None
+        if self._catalog is not None:
+            try:
+                self._catalog_snapshot = self._catalog.cached_snapshot()
+                self._sync_translator_codes(self._catalog_snapshot)
+            except Exception:
+                logger.debug("Could not read the cached translation catalog", exc_info=True)
+
     # ------------------------------------------------------------- public API
     def add_listener(self, listener: Callable[[TranslationEvent], None]) -> None:
         with self._listener_lock:
@@ -256,11 +275,36 @@ class TranslationManager:
         """Filesystem-only model status (never imports the engine or network)."""
         return self._safe_statuses()
 
+    def catalog_snapshot(self) -> CatalogSnapshot | None:
+        """Cached catalog snapshot; this never performs network I/O."""
+        return self._catalog_snapshot
+
+    def refresh_catalog(self) -> None:
+        """Explicitly refresh the package index on a helper thread."""
+        if self._shutdown or self._catalog is None:
+            if self._catalog is None:
+                self._emit(CatalogChanged(self._catalog_snapshot))
+            return
+        self._ensure_worker()
+        self._submit((_CMD_REFRESH_CATALOG,))
+
+    def _sync_translator_codes(self, snapshot: CatalogSnapshot | None) -> None:
+        if snapshot is None:
+            return
+        setter = getattr(self._translator, "set_known_codes", None)
+        if not callable(setter):
+            return
+        try:
+            setter([code for code, _name in snapshot.languages()])
+        except Exception:
+            logger.debug("Could not extend translator language codes", exc_info=True)
+
     def translate(self, text: str, source: str = "auto", target: str = "ja") -> str:
         """Queue a translation request and return its request id.
 
-        ``source`` is ``"auto"`` or an explicit supported code (``"en"``/``"ja"``);
-        an unsupported language is always reported as an error, never guessed.
+        ``source`` is ``"auto"`` or an explicit installed/catalog language code;
+        auto-detection only claims scripts it can verify (English/Japanese) and
+        unsupported languages are always reported as errors, never guessed.
         """
         with self._request_lock:
             request_id = f"tr-{next(self._request_counter)}"
@@ -319,11 +363,16 @@ class TranslationManager:
         self._ensure_worker()
         self._submit((_CMD_DISCARD_SPEECH,))
 
-    def install_model(self, from_code: str, to_code: str) -> None:
+    def install_model(
+        self, from_code: str, to_code: str, package: Any | None = None
+    ) -> None:
+        """Install a pinned model or a catalog-selected package."""
         if self._shutdown:
             return
         self._ensure_worker()
-        self._submit((_CMD_INSTALL_MODEL, str(from_code), str(to_code)))
+        self._submit(
+            (_CMD_INSTALL_MODEL, str(from_code), str(to_code), package)
+        )
 
     def cancel_install(self, from_code: str, to_code: str) -> None:
         if self._shutdown:
@@ -362,8 +411,12 @@ class TranslationManager:
         with self._model_lock:
             job = self._model_job
             model_thread = self._model_thread
+            catalog_job = self._catalog_job
+            self._catalog_job = None
         if job is not None:
             job.cancel_event.set()
+        if catalog_job is not None:
+            catalog_job[0].set()
         if owns_playback:
             try:
                 self._audio.stop_playback()
@@ -377,12 +430,13 @@ class TranslationManager:
         worker = self._worker
         if worker is not None and worker.is_alive() and worker is not threading.current_thread():
             worker.join(timeout=timeout)
-        if (
-            model_thread is not None
-            and model_thread.is_alive()
-            and model_thread is not threading.current_thread()
-        ):
-            model_thread.join(timeout=2.0)
+        for helper in (model_thread, catalog_job[1] if catalog_job is not None else None):
+            if (
+                helper is not None
+                and helper.is_alive()
+                and helper is not threading.current_thread()
+            ):
+                helper.join(timeout=2.0)
         # Clean up any synthesized audio that never reached the cache.
         try:
             while True:
@@ -455,7 +509,9 @@ class TranslationManager:
         elif kind == _CMD_DISCARD_SPEECH:
             self._handle_discard_speech()
         elif kind == _CMD_INSTALL_MODEL:
-            self._handle_install_model(command[1], command[2])
+            self._handle_install_model(command[1], command[2], command[3])
+        elif kind == _CMD_REFRESH_CATALOG:
+            self._handle_refresh_catalog()
         elif kind == _CMD_CANCEL_INSTALL:
             self._handle_cancel_install(command[1], command[2])
         elif kind == _CMD_REMOVE_MODEL:
@@ -541,10 +597,12 @@ class TranslationManager:
                 "too_long",
             )
             return
-        if target not in SUPPORTED_CODES:
+        known = self._known_codes()
+        if target not in known:
             self._fail_translation(
                 request_id,
-                "Only English ↔ Japanese offline translation is supported.",
+                "That target language is not available. Refresh the model catalog "
+                "or choose an installed language.",
                 "unsupported",
             )
             return
@@ -552,11 +610,12 @@ class TranslationManager:
         try:
             if source in ("auto", ""):
                 from_code = detect_language(cleaned)
-            elif source in SUPPORTED_CODES:
+            elif source in known:
                 from_code = source
             else:
                 raise UnsupportedLanguageError(
-                    "Only English ↔ Japanese offline translation is supported."
+                    "That source language is not available. Refresh the model "
+                    "catalog or choose an installed language."
                 )
         except EmptyTextError as exc:
             self._fail_translation(request_id, str(exc), "empty")
@@ -904,6 +963,110 @@ class TranslationManager:
         if self._speech_state != SPEECH_IDLE:
             self._set_speech_state(SPEECH_IDLE, "")
 
+    # --------------------------------------------------------------- catalog
+    def _handle_refresh_catalog(self) -> None:
+        catalog = self._catalog
+        if catalog is None:
+            self._emit(CatalogChanged(self._catalog_snapshot))
+            return
+        with self._model_lock:
+            if self._catalog_job is not None:
+                self._emit(
+                    CatalogChanged(self._catalog_snapshot),
+                )
+                return
+        cancel_event = threading.Event()
+        events = self._job_events
+
+        def runner() -> None:
+            try:
+                snapshot = catalog.load(refresh=True, cancel_event=cancel_event)
+            except ModelOperationCancelled:
+                return
+            except Exception:
+                logger.exception("Could not refresh the translation catalog")
+                events.put(("catalog_failed",))
+                return
+            events.put(("catalog_done", snapshot))
+
+        thread = threading.Thread(
+            target=runner, name="translation-catalog-refresh", daemon=True
+        )
+        with self._model_lock:
+            self._catalog_job = (cancel_event, thread)
+        thread.start()
+
+    def _handle_catalog_done(self, snapshot: CatalogSnapshot | None) -> None:
+        self._catalog_snapshot = snapshot
+        self._sync_translator_codes(snapshot)
+        self._emit(CatalogChanged(snapshot))
+        self._emit(ModelStatusChanged(self._safe_statuses()))
+
+    def _known_codes(self) -> set[str]:
+        codes = set(SUPPORTED_CODES)
+        getter = getattr(self._translator, "known_codes", None)
+        if callable(getter):
+            try:
+                codes.update(str(item) for item in getter())
+            except Exception:
+                pass
+        for status in self._safe_statuses():
+            codes.update((status.from_code, status.to_code))
+        return codes
+
+    @staticmethod
+    def _package_spec(package: Any) -> Any | None:
+        if package is None:
+            return None
+        converter = getattr(package, "to_spec", None)
+        if callable(converter):
+            try:
+                return converter()
+            except Exception:
+                return None
+        return None
+
+    def _resolve_package(
+        self, from_code: str, to_code: str, package: Any | None
+    ) -> Any | None:
+        spec = self._package_spec(package)
+        if spec is not None:
+            return spec
+        snapshot = self._catalog_snapshot
+        if snapshot is not None:
+            found = snapshot.find(from_code, to_code)
+            if found is not None:
+                spec = self._package_spec(found)
+                if spec is not None:
+                    return spec
+        if self._catalog is not None:
+            found = self._catalog.find(from_code, to_code)
+            return self._package_spec(found)
+        return None
+
+    @staticmethod
+    def _install_with_optional_spec(
+        translator: Any,
+        from_code: str,
+        to_code: str,
+        spec: Any | None,
+        *,
+        progress: Any,
+        cancel_event: threading.Event,
+    ) -> None:
+        method = translator.install_model
+        params = inspect.signature(method).parameters
+        if spec is not None and "spec" in params:
+            method(
+                from_code,
+                to_code,
+                spec=spec,
+                progress=progress,
+                cancel_event=cancel_event,
+            )
+            return
+        method(from_code, to_code, progress=progress, cancel_event=cancel_event)
+
     # -------------------------------------------------------------- model ops
     def _emit_model_finished(
         self,
@@ -926,16 +1089,44 @@ class TranslationManager:
             )
         )
 
-    def _handle_install_model(self, from_code: str, to_code: str) -> None:
-        if (from_code, to_code) not in SUPPORTED_PAIRS:
+    def _handle_install_model(
+        self, from_code: str, to_code: str, package: Any | None = None
+    ) -> None:
+        from_code = str(from_code or "").strip().lower()
+        to_code = str(to_code or "").strip().lower()
+        spec = self._resolve_package(from_code, to_code, package)
+        known = self._known_codes()
+        if from_code == to_code or (
+            spec is None
+            and (from_code not in known or to_code not in known)
+        ):
             self._emit_model_finished(
                 MODEL_OP_INSTALL,
                 from_code,
                 to_code,
                 False,
-                "Only English ↔ Japanese offline translation is supported.",
+                "That translation direction is not available. Refresh the model "
+                "catalog and choose a package first.",
             )
             return
+        if spec is not None:
+            self._sync_translator_codes(
+                CatalogSnapshot(
+                    packages=(
+                        CatalogPackage(
+                            from_code=from_code,
+                            to_code=to_code,
+                            from_name=from_code,
+                            to_name=to_code,
+                            version=str(getattr(spec, "version", "") or ""),
+                            url=str(getattr(spec, "url", "") or ""),
+                            download_bytes=int(
+                                getattr(spec, "download_bytes", 0) or 0
+                            ),
+                        ),
+                    )
+                )
+            )
         with self._model_lock:
             busy = self._model_job is not None
         if busy:
@@ -959,8 +1150,13 @@ class TranslationManager:
                 events.put(("model_progress", progress))
 
             try:
-                translator.install_model(
-                    from_code, to_code, progress=report, cancel_event=cancel_event
+                self._install_with_optional_spec(
+                    translator,
+                    from_code,
+                    to_code,
+                    spec,
+                    progress=report,
+                    cancel_event=cancel_event,
                 )
             except ModelOperationCancelled:
                 events.put(
@@ -1014,13 +1210,16 @@ class TranslationManager:
             job.cancel_event.set()
 
     def _handle_remove_model(self, from_code: str, to_code: str) -> None:
-        if (from_code, to_code) not in SUPPORTED_PAIRS:
+        from_code = str(from_code or "").strip().lower()
+        to_code = str(to_code or "").strip().lower()
+        known = self._known_codes()
+        if from_code == to_code or from_code not in known or to_code not in known:
             self._emit_model_finished(
                 MODEL_OP_REMOVE,
                 from_code,
                 to_code,
                 False,
-                "Only English ↔ Japanese offline translation is supported.",
+                "That translation direction is not available.",
             )
             return
         with self._model_lock:
@@ -1089,6 +1288,23 @@ class TranslationManager:
                 self._emit(ModelInstallProgress(event[1]))
             elif kind == "model_done":
                 self._handle_model_done(event)
+            elif kind == "catalog_done":
+                self._catalog_job = None
+                self._handle_catalog_done(event[1])
+            elif kind == "catalog_failed":
+                self._catalog_job = None
+                self._emit(
+                    CatalogChanged(
+                        CatalogSnapshot(
+                            packages=self._catalog_snapshot.packages
+                            if self._catalog_snapshot is not None
+                            else (),
+                            cached=True,
+                            message="Could not refresh the catalog. Check your connection and try again.",
+                            offline=True,
+                        )
+                    )
+                )
             else:
                 self._handle_speak_event(event)
 

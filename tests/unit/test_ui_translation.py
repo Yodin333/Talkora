@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from app.interface.bridge import EngineBridge
 from app.interface.components.confirm_dialog import ConfirmDialog
@@ -28,6 +28,7 @@ from app.translation.translation_manager import (
     TranslationFailed,
     TranslationStarted,
 )
+from app.translation.catalog import CatalogPackage, CatalogSnapshot
 from app.translation.translator import InstallProgress, ModelStatus
 
 
@@ -82,8 +83,8 @@ class FakeTranslation:
     def discard_speech(self) -> None:
         self.calls.append(("discard_speech",))
 
-    def install_model(self, from_code, to_code) -> None:
-        self.calls.append(("install_model", from_code, to_code))
+    def install_model(self, from_code, to_code, package=None) -> None:
+        self.calls.append(("install_model", from_code, to_code, package))
 
     def cancel_install(self, from_code, to_code) -> None:
         self.calls.append(("cancel_install", from_code, to_code))
@@ -710,7 +711,7 @@ def test_model_install_progress_cancel_success_and_remove(make_stack, monkeypatc
     # Start install -> progress states.
     en_ja._action_btn.click()
     stack.qt_app.processEvents()
-    assert stack.translation.named("install_model") == [("install_model", "en", "ja")]
+    assert stack.translation.named("install_model") == [("install_model", "en", "ja", None)]
     assert en_ja._mode == "installing"
     assert en_ja._action_btn.text() == "Cancel"
     assert not ja_en._action_btn.isEnabled()
@@ -893,3 +894,51 @@ def test_model_remove_failure_keeps_installed_state(make_stack, monkeypatch):
     assert not page._model_notice.isHidden()
     assert page._model_notice.property("notice") == "error"
     assert "in use" in page._model_notice.text()
+
+
+# ------------------------------------------------------------ catalog laziness
+def test_catalog_rows_build_lazily_and_page_reentry_is_cheap(make_stack):
+    packages = tuple(
+        CatalogPackage(
+            from_code=f"x{i:02d}",
+            to_code="en",
+            from_name=f"Language {i:02d}",
+            to_name="English",
+            version="1.0",
+            url=f"https://example.test/{i:02d}_en.argosmodel",
+        )
+        for i in range(60)
+    )
+    snapshot = CatalogSnapshot(
+        packages=packages,
+        cached=True,
+        fetched_at="2026-12-18T00:00:00+00:00",
+        message="Showing the saved package list.",
+    )
+    fake = FakeTranslation()
+    fake.catalog_snapshot = lambda: snapshot
+    stack = make_stack(translation=fake)
+    page = show_translation(stack)
+    stack.qt_app.processEvents()
+
+    # Opening the page must not build catalog widgets from the cached index.
+    assert page._catalog_rows_container.isHidden()
+    assert page._catalog_rows == {}
+    assert page._catalog_toggle_btn.text() == "Browse models"
+
+    # Explicit browsing builds only one small page and offers "Show more".
+    page._catalog_toggle_btn.click()
+    stack.qt_app.processEvents()
+    assert not page._catalog_rows_container.isHidden()
+    assert 0 < len(page._catalog_rows) <= 25
+    buttons = page._catalog_rows_container.findChildren(QPushButton)
+    assert any("more" in button.text() for button in buttons)
+
+    # Re-entering the page reuses the built rows instead of rebuilding them.
+    built_key = page._catalog_built_key
+    assert built_key is not None
+    stack.window.show_page("chat", animate=False)
+    stack.qt_app.processEvents()
+    stack.window.show_page("translation", animate=False)
+    stack.qt_app.processEvents()
+    assert page._catalog_built_key == built_key

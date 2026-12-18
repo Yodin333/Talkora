@@ -116,6 +116,15 @@ class MicStatusChanged:
     detail: str = ""
 
 
+@dataclass(frozen=True)
+class BackupFallbackUsed:
+    """Emitted when the AI service falls back to a configured backup connection."""
+
+    primary_label: str
+    backup_label: str
+    reason: str = ""
+
+
 AssistantEvent = Union[
     StateChanged,
     UserUtterance,
@@ -127,4 +136,5 @@ AssistantEvent = Union[
     WakeWordDetected,
     WakeStateChanged,
     MicStatusChanged,
+    BackupFallbackUsed,
 ]

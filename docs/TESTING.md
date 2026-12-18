@@ -4,10 +4,13 @@
 
 ```powershell
 cd "C:\Users\user\Desktop\AI assistent"
-.\venv\Scripts\python.exe -m pytest
+$env:PYTHONIOENCODING='utf-8'
+$env:QT_QPA_PLATFORM='offscreen'   # for Qt/UI tests in headless shells
+.\venv\Scripts\python.exe -m pytest -q
 ```
 
 Unit tests must run without a real API key, microphone, speaker or network.
+Stage 7.5 Part A adds provider-adapter tests (`httpx.MockTransport`), DPAPI/connection-store tests, and Settings AI UI smoke tests. Stage 7.5 Part B adds the Argos catalog cache/offline-fallback tests and catalog install tests. Current baseline is **293 passed**.
 
 ## Strategy by layer
 
@@ -234,7 +237,7 @@ $env:PYTHONIOENCODING='utf-8'; $env:QT_QPA_PLATFORM='offscreen'
 | `tests/unit/test_translation_language_detector.py` | 26 | Unicode script detection (`en`, `ja`, kana+kanji, mixed Latin+kana), empty/punctuation-only errors, Devanagari (Nepali), Hangul, Cyrillic, Arabic, Greek, Thai, Han-only ambiguity, `opposite()`, `pair_label()` |
 | `tests/unit/test_translation_translator.py` | 23 | Pinned `ModelSpec`s, filesystem-only `status()`/`statuses()` never importing `argostranslate`, `<data_dir>/translation` isolation, streamed install with fake opener + progress/cancel/incomplete/corrupt/unsafe-zip errors, `remove_model` + canonical cleanup, invalid-pair/missing/broken model errors, lazy `translate()` + error mapping, offline Stanza patch (`DownloadMethod.NONE`) + `_split_sentences_offline` fallback |
 | `tests/unit/test_translation_manager.py` | 33 | Worker loop + bounded queue: text-first results with zero autoplay, `en→ja`/`ja→en`, auto/manual source, empty/too-long/unsupported/same-language/missing-model failures, click-only `speak_translation` (`jf_alpha`/`af_heart`, loading/speaking/idle), replay cache, stop during generation/playback/preempt, `discard_speech`, new translation invalidation, TTS/playback errors, `stop_other_speech` preemption, `shutdown()` leaves shared TTS/Audio alive |
-| `tests/unit/test_ui_translation.py` | 16 | Sidebar `"Translation"` entry (`languages` icon, `Ctrl+3`, fits 640 px height), defaults/combos, missing-service & empty-status fallbacks, loading row + text-first result + stale request id filtering, errors, Clear + Swap + Copy feedback + theme icon refresh, click-only Speak + replay + error handling, model install progress/cancel/remove confirmation |
+| `tests/unit/test_ui_translation.py` | 17 | Sidebar `"Translation"` entry (`languages` icon, `Ctrl+3`, fits 640 px height), defaults/combos, missing-service & empty-status fallbacks, loading row + text-first result + stale request id filtering, errors, Clear + Swap + Copy feedback + theme icon refresh, click-only Speak + replay + error handling, model install progress/cancel/remove confirmation, lazy catalog browsing (rows stay unbuilt on page activation, one small page per browse, no rebuild on re-entry) |
 | `tests/unit/test_assistant.py` | 37 (+4) | Existing 33 + 4 translation preemption tests (`_stop_translation_speech()` before spoken reply synthesis, `stop_speech_if_active()` cancelling active spoken reply & without worker, `shutdown()` stopping attached translation first) |
 | `tests/unit/test_ui_smoke.py` | 34 | Existing 34 with `test_core_and_services_are_pyside6_free` extended to verify `app/translation/` imports no PySide6 |
 | `tests/integration/test_ui_engine_integration.py` | 12 (+6) | Existing 6 + 6 translation integration tests (real `MainWindow` + `EngineBridge` + `Assistant` + `TranslationManager` + `AudioManager` with fakes): text-first `en↔ja` without Groq/mic, click-only speech + replay + new translation cache invalidation, translation speech preempting Assistant reply and Assistant reply preempting translation speech, leaving page stops speech while keeping cache, missing-model safe error |
@@ -464,3 +467,14 @@ speakers can self-trigger wake/barge-in (headphones recommended).
   - `tests/unit/test_assistant.py` (+2): `Assistant.set_memory_provider` dynamically injects/removes memories per turn and isolates provider exceptions.
   - `tests/integration/test_ui_engine_integration.py` (+1): real SQLite `MemoryStore` + `SettingsStore` + `MainWindow` verifies adding `"my name is hari"` reaches chat requests and toggling memory off removes it and syncs `SettingsPage` + `privacy.memory_enabled`.
 - **Result:** **272 passed** (257 unit + 15 integration) + `compileall` clean. Also verified `ChatPage` starts on a fresh new conversation on launch even when saved conversations exist in SQLite (`test_app_opens_on_new_chat_when_previous_conversations_exist`).
+
+## Stage 7.5 Part B - translation catalog & lazy catalog UI (2026-12-18)
+
+- **Tests added (+5 since Part A baseline of 288):**
+  - `tests/unit/test_translation_catalog.py` (3): package-index parse + local cache + best-effort HTTP HEAD size discovery; failed refresh falls back to cached list; failed refresh without cache returns pinned en↔ja fallback; catalog `ModelSpec` install through `ArgosTranslator` with fake opener, offline translation, and `remove_model`.
+  - `tests/unit/test_translation_manager_catalog.py` (1): `TranslationManager.refresh_catalog()` worker path emits `CatalogChanged`; `install_model(..., package)` installs a catalog direction and updates filesystem statuses.
+  - `tests/unit/test_ui_translation.py` (+1): catalog rows are not built on page activation while the cached index exists (rows container hidden, zero rows), explicit "Browse models" builds at most one 25-row page and shows a "Show more" button, and switching away/back reuses the built rows (`_catalog_built_key` unchanged).
+- **Lag fix:** `TranslationPage` no longer rebuilds catalog widgets in `refresh_models()` (called on every Translation page activation). Catalog rows are built lazily only when expanded (Browse models, Refresh catalog, or typing in the filter, which is debounced 180 ms), paged 25 at a time, and `_ModelRow.apply_status()` skips no-op refreshes; language combo boxes are only refilled when the set of language labels changes.
+- **Measured (offscreen, fake 100-package cached catalog, 4 consecutive page activations):** 90.5 ms / 92.9 ms / 45.4 ms / 16.4 ms with 0 catalog rows built; one explicit "Browse models" click built 25 rows in ~208 ms.
+- **Full suite:** `.\venv\Scripts\python.exe -m pytest -q` -> **293 passed** in 73.5 s; `compileall -q app tests` clean.
+- **Manual smoke (user-reported 2026-12-18):** real GUI (Settings AI + Translation catalog browse/install/remove/translate, no page lag), real network (provider connections + catalog refresh), and restart persistence all worked on the Windows platform.
