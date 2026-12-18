@@ -47,6 +47,15 @@ barge-in echo comparison on laptop speakers vs headphones. Record results in
 `docs/TESTING.md` and update `TASKS.md` / `DEVELOPMENT_STATUS.md`.
 **Next stage: Stage 5 — Wake word.**
 
+**Roadmap additions (2026-12-18, D-027):** Stage 7 adds custom
+instructions/reply language + verified selectable Kokoro voices with previews.
+A new **Stage 7.5 (AI providers & translation model catalog)** adds an
+OpenAI-compatible provider for cloud or user-run local Ollama/LM Studio
+endpoints (Settings → AI provider/key/base URL + connection test, API keys
+DPAPI-encrypted, Groq stays default, no bundled local inference), plus a lazy
+online Argos package-index browser to download/remove additional translation
+models with honest language detection and pinned en↔ja fallback.
+
 ## What was built in Stage 4
 
 - **`app/ai/streaming.py`:** `SentenceBuffer` + `split_sentences` — incremental

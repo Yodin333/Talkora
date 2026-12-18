@@ -5,6 +5,11 @@
 **Pending user input:** none blocking. Human hardware check still
 recommended: speak to Voice mode with the real microphone, on headphones vs
 laptop speakers (see `TESTING.md`).
+**Roadmap note (2026-12-18, D-027):** Stage 7 now includes custom
+instructions/reply language and selectable Kokoro voices; a new **Stage 7.5**
+adds OpenAI-compatible custom/local (user-run Ollama/LM Studio) AI providers
+with DPAPI-encrypted key management and a browsable/downloadable Argos
+translation model catalog.
 
 ### Stage 4 — Streaming pipeline (complete)
 - **Groq streaming:** `GroqProvider.stream_chat()` uses `stream=True`, yields content deltas, checks `cancel_event` before/between/after chunks, closes the stream in `finally`, maps errors to typed `ProviderError` subclasses and rejects empty responses. `ChatProvider.stream_chat()` is a non-abstract generator defaulting to `complete()` for legacy fakes.

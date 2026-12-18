@@ -330,11 +330,21 @@ app_settings(key TEXT PK, value_json TEXT NOT NULL)
 ## 9. Configuration
 
 - **Secrets:** `.env` at project root (`GROQ_API_KEY`), loaded via
-  `app.core.config.load_env()`; never logged, never committed.
+  `app.core.config.load_env()`; never logged, never committed. Stage 7.5 adds
+  API-key/endpoint management for custom or local OpenAI-compatible providers,
+  stored encrypted at rest with Windows DPAPI (env/`.env` override still
+  honored).
 - **App settings:** persisted separately (Stage 7) — theme, startup behavior,
-  app/input/output language, microphone/speaker device, voice, speed, VAD
-  sensitivity, silence timeout, wake word, provider/model/response style,
-  memory/privacy toggles. Validate before applying; sensible defaults.
+  app/input/output language, custom instructions + reply language, response
+  style/max length, microphone/speaker device, Kokoro voice/speed, VAD
+  sensitivity, silence timeout, wake word, provider/model/base URL, memory/
+  privacy toggles. Validate before applying; sensible defaults.
+- **Provider scope:** Groq remains the default; optional OpenAI-compatible
+  endpoints (cloud or user-run local Ollama/LM Studio) implement the same
+  streaming `ChatProvider` contract (sentence-level streaming preserved; the
+  app does not bundle a local model runtime). Translation models are browsed/
+  downloaded from the Argos package index (Stage 7.5) with pinned en↔ja
+  fallback; translation stays offline once installed.
 - **Paths:** `AppPaths` (`%LOCALAPPDATA%\PersonalAI` by default).
 
 ## 10. Future web application (Stage 9)

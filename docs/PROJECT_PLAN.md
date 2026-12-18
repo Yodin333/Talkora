@@ -18,7 +18,9 @@ desktop product, not a Python experiment:
   playback starts while later sentences are still being generated.
 - Local **wake word** (Version 1 requirement), local VAD, local STT and local TTS.
 - Conversation history + reviewable/editable personal memory (SQLite).
-- Persistent settings, light/dark themes, activity/performance page.
+- Persistent settings, light/dark themes, activity/performance page; custom
+  instructions/reply language, selectable Kokoro voices, and optional
+  OpenAI-compatible cloud or user-run local AI endpoints.
 - **Offline English ↔ Japanese translation** (independent of Groq/network after a
   one-time model install), with text-first results and click-to-play local
   speech using the shared speech worker/audio device.
@@ -56,7 +58,7 @@ AI/voice engine.
 | Desktop UI | PySide6 | 6.12.1 |
 | Speech recognition | Faster-Whisper (`base`, CPU, int8) | 1.2.1 |
 | VAD | Silero VAD | 6.3 |
-| AI | Groq API (`openai/gpt-oss-20b`) | groq 1.7.0 |
+| AI | Groq API (`openai/gpt-oss-20b`) default; OpenAI-compatible custom/local endpoints (Ollama/LM Studio) in Stage 7.5 | groq 1.7.0, httpx 0.29.0 |
 | TTS | Kokoro (`KPipeline`, Japanese `lang_code='j'`) | 0.9.4 |
 | Audio I/O | SoundDevice + NumPy + SoundFile | 0.5.6 / 2.4.6 / 0.14.0 |
 | Offline translation | Argos Translate (en↔ja models, CPU CTranslate2) | argostranslate 1.11.0 |
@@ -75,11 +77,12 @@ AI/voice engine.
 | **1** | Project init | Structure, docs, venv, deps, Git, verification — **DONE** |
 | **2** | Desktop UI | Polished dark/light shell with pages (chat, voice, history, memory, activity, settings) using mock/static data; responsive, no AI yet |
 | **3** | Voice integration | Mic, Silero, Whisper, Groq, Kokoro, interruption working inside the new architecture — **DONE** |
-| **3.5** | Offline translation | Dedicated English ↔ Japanese translation page using Argos Translate (no Groq calls), model install/remove/status UI, auto source detection + manual override, text-first result with click-only local speech via the shared speech worker/audio device — **IN PROGRESS (pre-Stage 4)** |
-| **4** | Streaming | Groq token stream → sentence buffer → Kokoro queue → ordered playback; cancellation; measured timings |
+| **3.5** | Offline translation | Dedicated English ↔ Japanese translation page using Argos Translate (no Groq calls), model install/remove/status UI, auto source detection + manual override, text-first result with click-only local speech via the shared speech worker/audio device — **DONE** |
+| **4** | Streaming | Groq stream_chat → sentence buffer → bounded Kokoro queue → ordered playback; cancellation; measured timings — **DONE** |
 | **5** | Wake word | Local wake-word engine, mic indicator, enable/disable, fallback push-to-talk; false-activation and CPU measurements |
 | **6** | Memory | SQLite conversations, history search/rename/delete, personal memory CRUD + toggle |
-| **7** | Settings | Persistent validated settings for general/AI/voice/performance/privacy |
+| **7** | Settings & personalization | Persistent validated settings for general/AI/voice/performance/privacy; custom instructions + reply language; Kokoro voice selection/previews |
+| **7.5** | Providers & translation catalog | OpenAI-compatible provider (cloud or user-run local Ollama/LM Studio endpoint), API-key/endpoint management + connection test; browse/download additional Argos translation models and expand language pairs |
 | **8** | Optimization | Speed/RAM/CPU profiling, error handling, stability pass, full test suite |
 | **9** | Web readiness | Verify service layer independence, define API boundaries, document FastAPI integration (no full web app yet) |
 
@@ -93,13 +96,16 @@ AI/voice engine.
 | Kokoro language coverage | Nepali might be unsupported | Check actual Kokoro voices/languages before exposing; graceful fallback (e.g., text-only or alternate voice) with clear UI notice |
 | 8 GB RAM with Whisper + Kokoro + PySide6 | Swap / slow | Load once, `base` int8 Whisper, Kokoro isolated in subprocess, bounded queues, free unused audio |
 | Groq network/API failures | Broken conversation | Provider interface, retries/clear error states, cancellation-safe |
-| Offline translation model size / RAM on 8 GB laptop | Disk/RAM pressure | en↔ja only (no Nepali/other pairs), ~117–120 MB zip each (~130 MB installed each), Argos models loaded lazily and only for directions actually used; no extra background process (translation runs in-process on demand). Installing/removing models is explicit in the UI and requires internet only once; translation itself is fully offline. |
+| Offline translation model size / RAM on 8 GB laptop | Disk/RAM pressure | en↔ja models ~117–120 MB zip each (~130 MB installed each); catalog browsing (Stage 7.5) shows sizes and requires explicit user download; clarify expanded-pair disk cost; Argos models loaded lazily and only for directions actually used; no extra background process (translation runs in-process on demand). Installing/removing models is explicit in the UI and requires internet only once; translation itself is fully offline. |
+| Local/custom AI endpoints (Stage 7.5) | Slow/misconfigured or heavy local models on 8 GB CPU laptop; API key exposure | App connects to a user-run OpenAI-compatible endpoint (Ollama/LM Studio); no bundled local runtime, Groq stays default; connection test + clear errors; keys stored DPAPI-encrypted, never logged; streaming + cancellation preserved |
+| Translation catalog metadata / index availability | Browse/download fails offline or index changes | Cache index locally; pinned en↔ja entries remain an offline-safe fallback; translation never requires network once models are installed |
+| Provider/key storage abuse | Secrets leaked or committed | DPAPI-encrypted settings (Stage 7.5), env/`.env` override supported, tests use fake keys only and assert secrets never appear in logs/events |
 | Two agents editing simultaneously | Lost work | Git discipline + handoff docs + status checks (see AGENTS.md) |
 
 ## 7. Out of scope for v1
 
 - Full web application (only architecture readiness + API boundary docs in Stage 9)
-- Local LLM inference (Groq is the brain; CPU-only target)
+- Bundled local LLM runtime/inference inside the app (Groq remains the default brain; Stage 7.5 lets the user point the app at a separately run OpenAI-compatible local endpoint such as Ollama/LM Studio; the app does not ship/download/run the model itself on this CPU-only target)
 - Paid services or cloud wake-word
 - Mobile clients
 - Token-level audio streaming claims (implemented pipeline is sentence-level)

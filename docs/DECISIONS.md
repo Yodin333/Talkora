@@ -426,6 +426,8 @@ click-only local speech.
 - **Independence:** `app/translation` never imports Groq/AI conversation code;
   translation works with sockets blocked once models exist. PySide6-free;
   `EngineBridge` only forwards commands and converts events to queued signals.
+  (Stage 7.5/D-027 later adds a browsable catalog and additional language pairs;
+  the en↔ja scope here remains the implemented baseline until then.)
 
 ## D-026 - Stage 4 streaming: sentence-level pipeline with per-turn cancellation
 
@@ -487,3 +489,54 @@ click-only local speech.
   helper blocks in `synthesize()` but that method checks its cancel event every
   50 ms and abandons/unlinks late WAVs. Memory stays bounded by the three queue
   sizes and the 16-sentence pending cap.
+
+## D-027 - Roadmap additions: personalization, selectable voices, custom/local AI providers, translation catalog
+
+Scope added after Stage 4 review (2026-12-18); Stage 5 (wake word) and Stage 6
+(memory) keep their order and scope.
+
+- **Kokoro voice selection (Stage 7):** the voice/speed/lang plumbing already
+  accepts per-request values in `TTSManager` and `Assistant.synthesize`; Stage 7
+  adds the verified available-Kokoro-voice list, previews, and persistent
+  voice/speed settings. When a user selects a voice, verify its language code
+  against the actual installed Kokoro model (no invented voice list). Assistant
+  replies and the translation page's click-only speech both consume the
+  settings through their existing per-request arguments.
+- **Custom prompt / reply-language control (Stage 7):** a persisted "Custom
+  instructions" text field plus a reply-language preset (Auto / English /
+  Japanese / free-form) and existing response-style/max-length controls. Custom
+  instructions are appended to `system_prompt` *after* the mandatory
+  "You are Personal AI…" identity line (D-022), never replacing it, and are
+  built through the existing `build_messages` path. Applies to text and voice
+  turns equally and is visible in Settings → AI.
+- **Custom and local AI providers (Stage 7.5, separate from Stage 7 settings
+  store):** add an OpenAI-compatible `ChatProvider` (streaming + cancellation +
+  typed errors, SSE parsing through explicit `httpx`, already present
+  transitively). Users can configure an endpoint/base URL/model/optional key,
+  including a **user-run** local Ollama/LM Studio server. Decision clarification:
+  "local API" means connecting to such an external local endpoint, **not**
+  bundling a local inference runtime and **not** exposing Personal AI as a
+  local server (the latter remains Stage 9 documentation direction). This
+  revises PROJECT_PLAN's old "Local LLM inference is out of scope" wording to
+  "bundled local inference/runtime is out of scope". Groq stays the default.
+  Settings → AI gets provider selection, endpoint/model/key fields and a "Test
+  connection" button. API keys entered in the UI are stored encrypted at rest
+  with Windows DPAPI (via `ctypes`, no new dependency); environment/`.env`
+  values remain supported and take precedence where set; keys are never logged,
+  emitted in events, or committed. The provider must honor sentence-level
+  streaming and the existing per-turn cancel/cleanup contract.
+- **Translation model catalog (Stage 7.5):** Stage 3.5 stays pinned to en↔ja
+  for offline reproducibility. Stage 7.5 adds a "More models / Browse" flow
+  using the official Argos package index (`argostranslate.package.
+  update_package_index()` / `get_available_packages()`, lazily imported and
+  cached locally; browsing/downloading needs internet, translation itself
+  stays offline once installed). Existing safe staged install/progress/cancel/
+  remove paths are reused. Language support expands via manual source/target
+  selection from installed/downloadable pairs; auto-detect stays honest (only
+  claims what Unicode-script detection can verify, otherwise prompts manual
+  selection). Pin en↔ja metadata as an offline-safe fallback when the index
+  cannot be fetched. Disk-size metadata shown per package; no silent downloads.
+- **Ordering rationale:** Stage 7's persisted settings store is the foundation
+  for personalization and voice selection; Stage 7.5 holds the larger provider
+  + catalog extensions so Stage 7 remains cohesive and Stage 8's stability pass
+  covers both new surfaces. No implementation is added before Stage 5 starts.

@@ -111,16 +111,25 @@ Implementation:
 - [ ] Wire history/memory pages to real storage
 - [ ] Tests for storage, search, cascade deletes, ordering
 
-## Stage 7 — Settings
+## Stage 7 — Settings & personalization
 
 - [ ] Persistent settings store with validation and defaults
 - [ ] General (theme, startup, app language, notifications)
-- [ ] AI (provider, model, response style, max length)
+- [ ] AI (provider/model selection, response style, max length)
+- [ ] Custom instructions + reply-language preset (Auto / English / Japanese / free-form rule) persisted and injected into the system prompt after the "You are Personal AI…" identity line (D-022)
 - [ ] Voice (mic, speaker, input/output language, voice, speed, VAD sensitivity, silence timeout, wake word, mute)
 - [ ] Performance (model settings, CPU/RAM, timing, debug logging)
 - [ ] Privacy (memory toggle, storage controls, delete history, microphone/wake status)
-- [ ] Voice previews and available Kokoro voice list (verified against actual model)
+- [ ] Voice previews and available Kokoro voice list (verified against actual model); per-request voice/lang/speed wired through `TTSManager` for replies and translation
 - [ ] Settings persist across restart; tests
+
+## Stage 7.5 — AI providers & translation model catalog
+
+- [ ] OpenAI-compatible chat provider (`base_url`, model, optional API key) supporting streaming + cancellation + typed error mapping; default remains Groq; local Ollama/LM Studio endpoints supported via the same provider (app connects to user-run server, no bundled local model runtime); SSE parsing via explicit `httpx` dependency (already present transitively)
+- [ ] Settings → AI provider management: choose Groq or custom/local endpoint, edit base URL/model/key, "Test connection"; API keys stored encrypted at rest with Windows DPAPI (`.env`/env override still honored); never logged/committed
+- [ ] Translation model catalog: lazy online Argos package index fetch + local cache; browse available language pairs/versions with size/metadata; download/install through existing safe staging + progress/cancel and remove; pinned en↔ja entries kept as offline-safe fallback
+- [ ] Expand translation language support beyond en↔ja: manual source/target selection from installed/downloadable pairs; auto-detect stays honest (Unicode script rules or explicit manual selection where detection is ambiguous); keep translation itself fully offline once models are installed
+- [ ] Tests: provider streaming/cancel/error/SSE, key storage (no plaintext assertions leaking keys), catalog parsing/install/remove/offline errors, settings UI + persistence across restart
 
 ## Stage 8 — Optimization, testing, stability
 
