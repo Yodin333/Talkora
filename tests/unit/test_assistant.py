@@ -1047,3 +1047,29 @@ def test_shutdown_stops_attached_translation_before_shared_resources(make_harnes
     assert order == ["translation", "tts", "audio"]
     assert h.tts.shutdown_called is True
     assert h.playback.closed is True
+
+
+def test_send_text_injects_memories_from_memory_provider(make_harness):
+    memories = ["my name is hari"]
+    h = make_harness(replies=["Your name is Hari.", "I do not know your name."])
+    h.assistant.set_memory_provider(lambda: list(memories))
+
+    h.assistant.send_text("What is my name?", [])
+    assert wait_until(lambda: len(h.provider.calls) == 1)
+    assert "my name is hari" in h.provider.calls[0][0]["content"]
+
+    memories.clear()
+    h.assistant.send_text("What is my name?", [])
+    assert wait_until(lambda: len(h.provider.calls) == 2)
+    assert "my name is hari" not in h.provider.calls[1][0]["content"]
+
+
+def test_memory_provider_failure_does_not_break_turn(make_harness):
+    def broken_provider():
+        raise RuntimeError("db error")
+
+    h = make_harness(replies=["Still working."])
+    h.assistant.set_memory_provider(broken_provider)
+    h.assistant.send_text("hello", [])
+    assert wait_until(lambda: len(h.provider.calls) == 1)
+    assert h.assistant.wait_state("idle") if hasattr(h.assistant, "wait_state") else h.wait_state("idle")

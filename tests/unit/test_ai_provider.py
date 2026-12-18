@@ -84,6 +84,25 @@ def test_build_messages_without_user_text_is_for_regenerate():
     assert len(messages) == 2
 
 
+def test_build_messages_injects_non_empty_memories_into_system_prompt():
+    messages = build_messages(
+        [],
+        "What is my name?",
+        memories=["my name is hari", "   ", "prefers short replies"],
+    )
+    system = messages[0]
+    assert system["role"] == "system"
+    assert system["content"].startswith(DEFAULT_SYSTEM_PROMPT)
+    assert "- my name is hari" in system["content"]
+    assert "- prefers short replies" in system["content"]
+    assert "- \n" not in system["content"]
+
+
+def test_build_messages_with_empty_memories_keeps_system_prompt_unchanged():
+    messages = build_messages([], "hi", memories=["", "  "])
+    assert messages[0] == {"role": "system", "content": DEFAULT_SYSTEM_PROMPT}
+
+
 # ------------------------------------------------------------------------ groq
 def test_groq_not_configured_without_key(monkeypatch):
     monkeypatch.delenv(API_KEY_ENV, raising=False)

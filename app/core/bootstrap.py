@@ -98,6 +98,7 @@ def create_assistant(
         tts=tts,
         provider=provider,
         history_provider=effective_history_provider,
+        memory_provider=memory_store.get_all_memories_text,
         wake=wake,
         wake_enabled=settings_store.get("voice.wake_enabled"),
         wake_phrase=settings_store.get("voice.wake_phrase"),

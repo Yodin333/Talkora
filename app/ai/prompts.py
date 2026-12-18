@@ -46,19 +46,37 @@ def clean_history(history: Iterable[dict] | None, max_messages: int = 20) -> lis
     return cleaned
 
 
+def format_system_prompt(
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+    memories: Sequence[str] | None = None,
+) -> str:
+    """Append enabled personal memories after the base system prompt."""
+    cleaned = [item.strip() for item in (memories or ()) if isinstance(item, str) and item.strip()]
+    if not cleaned:
+        return system_prompt
+    memory_lines = "\n".join(f"- {item}" for item in cleaned)
+    return (
+        f"{system_prompt}\n\n"
+        "Personal memory (facts and preferences the user asked you to remember):\n"
+        f"{memory_lines}"
+    )
+
+
 def build_messages(
     history: Sequence[dict] | None = None,
     user_text: str | None = None,
     *,
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     max_history: int = 20,
+    memories: Sequence[str] | None = None,
 ) -> list[Message]:
-    """Build the chat messages list: system prompt + trimmed history + new user turn.
+    """Build the chat messages list: system prompt (+ memories) + trimmed history + new user turn.
 
     ``user_text`` is appended when given (new request); pass ``None`` when
     ``history`` already ends with the user message (e.g. retry/regenerate).
     """
-    messages: list[Message] = [{"role": "system", "content": system_prompt}]
+    full_system_prompt = format_system_prompt(system_prompt, memories)
+    messages: list[Message] = [{"role": "system", "content": full_system_prompt}]
     messages.extend(clean_history(history, max_history))
     if user_text is not None:
         text = user_text.strip()

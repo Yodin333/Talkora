@@ -455,3 +455,12 @@ speakers can self-trigger wake/barge-in (headphones recommended).
   (`~/.cache/huggingface/hub/models--Systran--faster-whisper-base`,
   `models--hexgrad--Kokoro-82M`); first run without caches is slower.
 - Record new measurements in `DEVELOPMENT_STATUS.md` and here.
+
+## Personal memory prompt injection fix (2026-12-18)
+
+- **Root cause fixed:** `MemoryStore.get_all_memories_text()` existed in `app/storage/memory.py` but was never connected to `Assistant` or `build_messages()`, and `SettingsPage` initialized its memory toggle from `privacy.memory_enabled` without syncing `memory.enabled`.
+- **Tests added (+5):**
+  - `tests/unit/test_ai_provider.py` (+2): `format_system_prompt`/`build_messages` injects non-empty memories after `system_prompt` and ignores blank entries.
+  - `tests/unit/test_assistant.py` (+2): `Assistant.set_memory_provider` dynamically injects/removes memories per turn and isolates provider exceptions.
+  - `tests/integration/test_ui_engine_integration.py` (+1): real SQLite `MemoryStore` + `SettingsStore` + `MainWindow` verifies adding `"my name is hari"` reaches chat requests and toggling memory off removes it and syncs `SettingsPage` + `privacy.memory_enabled`.
+- **Result:** **272 passed** (257 unit + 15 integration) + `compileall` clean. Also verified `ChatPage` starts on a fresh new conversation on launch even when saved conversations exist in SQLite (`test_app_opens_on_new_chat_when_previous_conversations_exist`).

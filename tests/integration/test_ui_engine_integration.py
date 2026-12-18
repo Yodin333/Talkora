@@ -781,3 +781,127 @@ def test_streamed_reply_updates_bubble_incrementally_and_forwards_timing(make_st
     assert timing.first_audio_s is None
     assert timing.total_s is not None
     assert timing.cancelled is False
+
+
+def test_personal_memory_added_in_ui_is_injected_into_chat_and_respects_toggle(qt_app, tmp_path):
+    from app.core.settings import create_settings_store
+    from app.storage import create_history_store, create_memory_store, create_test_database
+    from tests.unit.test_assistant import FakeMic, FakePlayback, FakeProvider, FakeSTT, FakeTTS, FakeVad, VAD_CONFIG
+
+    db = create_test_database(tmp_path)
+    history_store = create_history_store(db)
+    memory_store = create_memory_store(db)
+    settings_store = create_settings_store(db)
+
+    mic = FakeMic()
+    playback = FakePlayback()
+    audio = AudioManager(microphone_factory=lambda: mic, playback=playback)
+    provider = FakeProvider(replies=["Your name is Hari.", "I don't know your name."])
+    assistant = Assistant(
+        audio=audio,
+        vad=FakeVad(),
+        stt=FakeSTT(),
+        tts=FakeTTS(tmp_path),
+        provider=provider,
+        memory_provider=memory_store.get_all_memories_text,
+        vad_config=VAD_CONFIG,
+        error_display_s=0.15,
+        interrupted_display_s=0.08,
+        poll_interval_s=0.01,
+    )
+    assistant._history_store = history_store
+    assistant._memory_store = memory_store
+    assistant._settings_store = settings_store
+
+    bridge = EngineBridge(assistant)
+    theme = ThemeManager("dark", qt_app)
+    theme.apply(qt_app)
+    window = MainWindow(theme, bridge=bridge)
+    window.show()
+    qt_app.processEvents()
+
+    try:
+        window.store().add_memory("my name is hari")
+        qt_app.processEvents()
+
+        chat = window.chat_page()
+        composer = chat.composer()
+        composer._input.setPlainText("what is my name?")
+        composer.send_button().click()
+        qt_app.processEvents()
+
+        assert wait_until(lambda: (QApplication.processEvents(), len(provider.calls) == 1 and not composer.is_busy())[1], 8.0)
+        assert "my name is hari" in provider.calls[0][0]["content"]
+
+        # Disabling personal memory stops injecting memories and syncs Settings.
+        window.store().set_memory_enabled(False)
+        qt_app.processEvents()
+        assert not window.settings_page().memory_toggle().isChecked()
+        assert settings_store.get("privacy.memory_enabled") is False
+
+        composer._input.setPlainText("what is my name now?")
+        composer.send_button().click()
+        qt_app.processEvents()
+
+        assert wait_until(lambda: (QApplication.processEvents(), len(provider.calls) == 2 and not composer.is_busy())[1], 8.0)
+        assert "my name is hari" not in provider.calls[1][0]["content"]
+    finally:
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+        db.close()
+
+
+def test_app_opens_on_new_chat_when_previous_conversations_exist(qt_app, tmp_path):
+    from app.core.settings import create_settings_store
+    from app.storage import create_history_store, create_memory_store, create_test_database
+    from tests.unit.test_assistant import FakeMic, FakePlayback, FakeProvider, FakeSTT, FakeTTS, FakeVad, VAD_CONFIG
+
+    db = create_test_database(tmp_path)
+    history_store = create_history_store(db)
+    memory_store = create_memory_store(db)
+    settings_store = create_settings_store(db)
+
+    prev = history_store.create_conversation("Previous chat")
+    history_store.add_message(prev.id, "user", "Old message")
+    history_store.add_message(prev.id, "assistant", "Old reply")
+
+    audio = AudioManager(microphone_factory=FakeMic, playback=FakePlayback())
+    assistant = Assistant(
+        audio=audio,
+        vad=FakeVad(),
+        stt=FakeSTT(),
+        tts=FakeTTS(tmp_path),
+        provider=FakeProvider(replies=["Fresh reply"]),
+        vad_config=VAD_CONFIG,
+        error_display_s=0.15,
+        interrupted_display_s=0.08,
+        poll_interval_s=0.01,
+    )
+    assistant._history_store = history_store
+    assistant._memory_store = memory_store
+    assistant._settings_store = settings_store
+
+    bridge = EngineBridge(assistant)
+    theme = ThemeManager("dark", qt_app)
+    theme.apply(qt_app)
+    window = MainWindow(theme, bridge=bridge)
+    window.show()
+    qt_app.processEvents()
+
+    try:
+        chat = window.chat_page()
+        assert chat._conversation_id is None
+        assert chat._entries == []
+        assert not chat._empty_wrap.isHidden()
+        assert bridge.snapshot_history() == []
+        # Previous conversation is still available in History.
+        assert len(window.store().conversations) == 1
+        assert window.store().conversations[0].title == "Previous chat"
+    finally:
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+        db.close()

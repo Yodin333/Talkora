@@ -75,11 +75,7 @@ class ChatPage(QWidget):
 
         self._build_ui()
         self._store.conversations_changed.connect(self._on_store_changed)
-
-        if self._store.conversations:
-            self.load_conversation(self._store.conversations[0].id)
-        else:
-            self.new_conversation()
+        self.new_conversation()
 
     # ------------------------------------------------------------------- UI
     def _build_ui(self) -> None:

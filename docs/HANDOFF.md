@@ -1,7 +1,7 @@
 # Handoff — Personal AI
 
 **Date:** 2026-12-18
-**Session covered:** Stage 5 — Wake word (complete; human mic check pending); prior Stage 4/3.5/3 baseline
+**Session covered:** Personal memory prompt injection fix (on top of Stages 0–7)
 **Repository:** `C:\Users\user\Desktop\AI assistent` (Git, branch `main`)
 
 ## TL;DR for the next agent (Stages 0–5 baseline)

@@ -474,7 +474,7 @@ class SettingsPage(QWidget):
             "Personal memory",
             "Memory is separate from chat history. Turning it off keeps existing memories but stops new ones being saved.",
         )
-        self._memory_toggle = self._toggle(self._settings.get("privacy.memory_enabled", True))
+        self._memory_toggle = self._toggle(self._store.memory_enabled)
         self._memory_toggle.setAccessibleName("Personal memory enabled")
         self._memory_toggle.toggled.connect(self._store.set_memory_enabled)
         card_layout.addWidget(
@@ -897,6 +897,8 @@ class SettingsPage(QWidget):
     def _on_store_memory_changed(self, enabled: bool) -> None:
         if self._memory_toggle.isChecked() != enabled:
             self._memory_toggle.set_checked_silently(enabled)
+        if self._settings.get("privacy.memory_enabled") != bool(enabled):
+            self._save_setting("privacy.memory_enabled", bool(enabled))
 
     def _update_delete_button(self) -> None:
         has_conversations = bool(self._store.conversations)

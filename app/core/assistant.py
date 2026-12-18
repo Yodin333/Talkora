@@ -142,6 +142,7 @@ class Assistant:
         tts: Any,
         provider: ChatProvider,
         history_provider: Callable[[], Sequence[dict]] | None = None,
+        memory_provider: Callable[[], Sequence[str]] | None = None,
         vad_config: VadConfig | None = None,
         voice: str = "jf_alpha",
         speed: float = 1.0,
@@ -164,6 +165,7 @@ class Assistant:
         self._tts = tts
         self._provider = provider
         self._history_provider = history_provider
+        self._memory_provider = memory_provider
         self._vad_config = vad_config or VadConfig()
         self._voice = voice
         self._speed = float(speed)
@@ -179,6 +181,7 @@ class Assistant:
         self._listeners: list[Callable[[AssistantEvent], None]] = []
         self._listener_lock = threading.Lock()
         self._history_lock = threading.Lock()
+        self._memory_lock = threading.Lock()
 
         # Worker lifecycle.
         self._commands: queue.Queue[tuple] = queue.Queue(maxsize=max(4, int(command_queue_size)))
@@ -235,6 +238,10 @@ class Assistant:
     def set_history_provider(self, provider: Callable[[], Sequence[dict]] | None) -> None:
         with self._history_lock:
             self._history_provider = provider
+
+    def set_memory_provider(self, provider: Callable[[], Sequence[str]] | None) -> None:
+        with self._memory_lock:
+            self._memory_provider = provider
 
     @property
     def translation(self) -> Any:
@@ -627,6 +634,18 @@ class Assistant:
             return []
         return _copy_history(raw)
 
+    def _snapshot_memories(self) -> list[str]:
+        with self._memory_lock:
+            provider = self._memory_provider
+        if provider is None:
+            return []
+        try:
+            raw = provider() or []
+        except Exception:
+            logger.exception("Memory provider failed")
+            return []
+        return [str(item).strip() for item in raw if isinstance(item, str) and item.strip()]
+
     def _wait(self, seconds: float, token: threading.Event | None = None, cancel_ev: threading.Event | None = None) -> bool:
         """Sleep in small slices while pumping commands. Returns False if interrupted."""
         deadline = time.monotonic() + max(0.0, seconds)
@@ -925,11 +944,13 @@ class Assistant:
         turn_id = next(self._turn_ids)
         self._set_state(AssistantState.THINKING)
         self._emit(ReplyStarted())
+        memories = self._snapshot_memories()
         messages = build_messages(
             history,
             user_text,
             system_prompt=self._system_prompt,
             max_history=self._max_history,
+            memories=memories,
         )
 
         cancel = _TurnCancel(cancel_ev)

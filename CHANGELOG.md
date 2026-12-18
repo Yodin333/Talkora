@@ -6,6 +6,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed — 2026-12-18 (Personal memory injection into chat & voice turns)
+
+- **Injected personal memories into AI requests:** Added `format_system_prompt()` and `memories` parameter to `build_messages()` in `app/ai/prompts.py`, added `memory_provider` / `set_memory_provider()` / `_snapshot_memories()` to `Assistant` (`app/core/assistant.py`), and wired `memory_store.get_all_memories_text` in `app/core/bootstrap.py`. Enabled memories saved on the Memory page now take effect immediately on the next chat or voice turn without restart.
+- **Synced Settings memory toggle:** `SettingsPage` (`app/interface/pages/settings_page.py`) now initializes its Privacy memory toggle from `store.memory_enabled` and keeps `privacy.memory_enabled` in sync when toggled on either page.
+- **Start on new chat:** `ChatPage` (`app/interface/pages/chat_page.py`) now starts on a fresh new conversation on launch instead of auto-loading the most recent saved conversation (previous conversations remain available in Chat history).
+- **Tests (+6):** Added prompt, Assistant, UI smoke, and UI↔SQLite integration tests (`272 passed`).
+
 ### Added — 2026-12-18 (Stage 7 — Settings & personalization)
 
 - **Persistent validated settings store** (`app/core/settings.py`): `SettingsStore`

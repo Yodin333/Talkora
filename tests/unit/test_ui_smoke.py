@@ -303,8 +303,17 @@ def test_repeated_animated_page_switches(window, qt_app):
 
 
 # ----------------------------------------------------------------------- chat
-def test_chat_initial_mock_conversation_and_history_sync(window, qt_app):
+def test_chat_starts_on_new_conversation_and_loads_history_on_request(window, qt_app):
     chat = window.chat_page()
+    # App opens on a fresh new conversation even when saved history exists.
+    assert chat._conversation_id is None
+    assert chat._entries == []
+    assert not chat._empty_wrap.isHidden()
+    assert window.bridge().snapshot_history() == []
+
+    # Opening a saved conversation loads its messages and syncs bridge history.
+    chat.load_conversation(window.store().conversations[0].id)
+    qt_app.processEvents()
     assert len(chat._entries) == 6
     roles = [message.role for message, _bubble in chat._entries]
     assert roles == ["user", "assistant", "user", "assistant", "user", "assistant"]
@@ -412,6 +421,8 @@ def test_chat_send_reply_copy_and_retry(window, qt_app, fake_assistant):
 
 def test_chat_text_turn_passes_existing_history(window, qt_app, fake_assistant):
     chat = window.chat_page()
+    chat.load_conversation(window.store().conversations[0].id)
+    qt_app.processEvents()
     composer = chat.composer()
     history_before = chat.history()
     assert len(history_before) == 6
@@ -1145,6 +1156,7 @@ def test_settings_wake_controls_and_mic_status(window, qt_app, fake_assistant):
 
 
 def test_settings_delete_history_clears_everything(window, qt_app, monkeypatch):
+    window.chat_page().load_conversation(window.store().conversations[0].id)
     window.show_page("settings", animate=False)
     qt_app.processEvents()
     settings = window.settings_page()
