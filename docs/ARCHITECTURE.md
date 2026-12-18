@@ -1,8 +1,8 @@
 # Architecture — Personal AI
 
-Status: **Stage 3.5 baseline** (§4 marks what exists today; Stage 3 voice engine is
-non-streaming, Stage 3.5 adds offline English ↔ Japanese translation, Stage 4
-adds streaming). This document describes both what exists today and the target
+Status: **Stage 5 baseline** (§4 marks what exists today; Stage 5 wake word,
+Stage 4 streaming, Stage 3.5 offline English ↔ Japanese translation, Stage 3
+voice engine). This document describes both what exists today and the target
 design for the next stages. When the design changes, update this file and record
 the reason in `docs/DECISIONS.md`.
 
@@ -43,7 +43,7 @@ the reason in `docs/DECISIONS.md`.
 │ tts_worker.py  │  │  base.py groq  │  │                     │
 │ audio_manager  │  │                │  │                     │
 │ errors.py      │  │                │  │                     │
-│ wake_word.py*  │  │                │  │                     │
+│ wake_word.py   │  │                │  │                     │
 └────────────────┘  └────────────────┘  └─────────────────────┘
                                                    * = later stage
 ```
@@ -82,20 +82,24 @@ error recovery, no timing measurements.
 - `config.py` — **exists**: project root, per-user data dir
   (`%LOCALAPPDATA%\PersonalAI` or `PERSONAL_AI_DATA_DIR`), DB path, logs dir,
   audio cache dir, `.env` loading (no override, no logging of values).
-- `events.py` — **exists (Stage 3)**: plain-Python dataclasses `StateChanged`,
-  `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`,
-  `ErrorOccurred` and `AssistantState` enum with the 10 UI state keys.
-- `assistant.py` — **exists (Stage 3)**: orchestrator/state machine; single
-  worker thread + bounded command queue; owns turn lifecycle and connects
-  VAD/STT/AI/TTS/audio; commands `start_session`, `stop_session`,
-  `restart_session`, `send_text(text, history, *, speak=False)`,
+- `events.py` — **exists (Stage 3, extended Stage 4/5)**: plain-Python
+  dataclasses `StateChanged`, `UserUtterance`, `ReplyStarted`, `ReplyDelta`,
+  `ReplyFinished`, `ErrorOccurred`, `TimingEvent`, `WakeWordDetected`,
+  `WakeStateChanged`, `MicStatusChanged`, and `AssistantState` enum including
+  `awaiting_wake` (all UI state keys).
+- `assistant.py` — **exists (Stage 3, extended Stage 4/5)**: orchestrator/state
+  machine; single worker thread + bounded command queue; owns turn lifecycle
+  and connects VAD/STT/AI/TTS/audio/wake engine; commands `start_session`,
+  `stop_session`, `restart_session`, `send_text(text, history, *, speak=False)`,
   `regenerate(history, *, speak=False)`, `warmup_tts`, `stop_response`,
-  `set_muted`, `shutdown`; emits events to listeners. Stage 3 replies are
-  non-streaming.
-- `bootstrap.py` — **exists (Stage 3, extended Stage 3.5)**: `create_assistant()`
+  `set_muted`, `set_wake_word_enabled`, `set_wake_phrase`, `push_to_talk`,
+  `shutdown`; emits events to listeners. Stage 4 adds streaming turns; Stage 5
+  adds local wake waiting + push-to-talk fallback (wake disabled/muted keeps the
+  mic closed; wake capture has 8 s timeout).
+- `bootstrap.py` — **exists (Stage 3, extended Stage 3.5/5)**: `create_assistant()`
   builds the real engine (loads `.env`, ensures data dirs, constructs shared
-  `AudioManager` and `TTSManager`, wires `Assistant` and attaches
-  `TranslationManager`).
+  `AudioManager` and `TTSManager`, injects `OpenWakeWordEngine`, wires
+  `Assistant` and attaches `TranslationManager`).
 - `logging.py` — rotating file logging in `logs_dir`, redaction of secrets,
   debug toggle (later stage).
 
@@ -118,8 +122,15 @@ error recovery, no timing measurements.
   protocol events (`ready` / `done {id, out, sample_rate, duration_s}` /
   `error` / `fatal`). Stage 4 adds sentence-chunk events if needed.
 - `errors.py` — **exists**: typed user-safe voice errors.
-- `wake_word.py` — local wake-word detection isolated from normal STT;
-  mic only active while feature enabled; Stage 5.
+- `wake_word.py` — **exists (Stage 5)**: local openWakeWord ONNX wake-word
+  engine behind the `WakeWordEngine` protocol (`WakeDetection`,
+  `OpenWakeWordEngine`, built-in `WAKE_PHRASES` catalog: Hey Jarvis default,
+  Alexa, Hey Mycroft, Hey Rhasspy; `get_wake_phrase` fallback). Lazy one-time
+  atomic download of `melspectrogram.onnx`, `embedding_model.onnx` and selected
+  phrase model into `<data_dir>/wakeword/models`; 16 kHz mic chunks scaled to
+  int16 and buffered into 1280-sample frames; threshold 0.5 with 2-frame
+  patience + 1.5 s cooldown. Audio scoring is completely local/offline
+  (no audio leaves the machine; STT is never fed wake-wait audio).
 
 ### app/ai
 - `providers/base.py` — **exists**: `ChatProvider` ABC with
@@ -235,12 +246,48 @@ User speech
   utterance immediately re-enters at `TRANSCRIBING`. `LISTENING`/`IDLE`/`ERROR`
   transitions otherwise match the Stage 3 flow below, now with streamed deltas.
 
+## 5b. Wake word + microphone status (Stage 5)
+
+```
+Voice session starts (wake engine configured)
+  → warmup thread loads VAD + Whisper + starts Kokoro worker + wake.ensure_ready()
+  → wake enabled, unmuted, available:
+       AWAITING_WAKE (mic OPEN; chunks fed ONLY to local wake engine)
+         → WakeWordDetected → normal VAD/STT capture for one utterance (8 s cap)
+         → THINKING → GENERATING_SPEECH → SPEAKING → AWAITING_WAKE
+         → capture times out/empty → AWAITING_WAKE
+       ctx: speech in wake-wait audio never reaches VAD/STT/provider
+  → wake disabled / muted / unavailable:
+       IDLE (mic CLOSED; wake-off detail / safe error)
+       Push to talk (command/button) → open mic → LISTENING → one capture →
+       reply → IDLE (or back to AWAITING_WAKE if wake was re-enabled)
+  → set_wake_word_enabled(True) reopens mic + AWAITING_WAKE;
+    wake engine failure emits ErrorOccurred + WakeStateChanged(available=False)
+    and keeps Push to talk working; disabling wake during post-wake capture
+    closes the mic immediately; shutdown resets/closes wake engine + mic.
+```
+
+- `Assistant(..., wake=<WakeWordEngine>)`: when `wake is None` (tests/legacy)
+  the Stage 3/4 direct-listen path is unchanged; production `bootstrap`
+  injects `OpenWakeWordEngine` with `wake_enabled=True`.
+- UI receives `WakeStateChanged(enabled, phrase_key, label, available, detail)`,
+  `WakeWordDetected(phrase, score)` and `MicStatusChanged(active, muted,
+  detail)` through queued `EngineBridge` signals; Voice/Settings page controls
+  send `set_wake_word_enabled`, `set_wake_phrase`, `push_to_talk` commands.
+  `awaiting_wake` is a UI state key in `VOICE_STATES`.
+- The wake engine/model is owned by `Assistant`'s worker (constructed once in
+  `bootstrap`); `AudioManager` remains the sole audio-device owner. The engine
+  never downloads during `process()` — only `ensure_ready()` on first use does
+  the one-time ONNX download (user data dir). Wake phrase selection is
+  session-only for now; persistence belongs to Stage 7 settings.
+
 ## 6. Application state model
 
 ```
-IDLE → LISTENING → SPEECH_DETECTED → TRANSCRIBING → THINKING
-     → GENERATING_SPEECH → SPEAKING → (IDLE | INTERRUPTED → …)
-any → ERROR / OFFLINE (recoverable → IDLE)
+IDLE → AWAITING_WAKE → (WakeWordDetected) → LISTENING → SPEECH_DETECTED →
+TRANSCRIBING → THINKING → GENERATING_SPEECH → SPEAKING → AWAITING_WAKE
+IDLE ⇄ LISTENING (legacy direct-listen when no wake engine; or Push to talk)
+any → ERROR / OFFLINE (recoverable → IDLE / session state)
 ```
 
 `INTERRUPTED` is shown briefly when barge-in stops playback; the captured new
@@ -249,7 +296,8 @@ utterance immediately re-enters at `TRANSCRIBING`.
 **Stage 3/4 implemented flow (non-streaming voice engine, streaming replies):**
 
 - Voice session: `start_session()` → if provider unconfigured → `ERROR` (held,
-  no mic) until restart/stop. Otherwise LISTENING (mic open).
+  no mic) until restart/stop. Otherwise LISTENING (mic open) (or AWAITING_WAKE
+  when Stage 5 wake engine is enabled; see §5b).
   Speech → SPEECH_DETECTED → TRANSCRIBING → THINKING (`ReplyStarted`,
   `ReplyDelta(full)`, `ReplyFinished`) → GENERATING_SPEECH (Kokoro) → SPEAKING
   (playback, mic still fed to VAD) → LISTENING. Barge-in during SPEAKING →
@@ -290,7 +338,10 @@ utterance immediately re-enters at `TRANSCRIBING`.
   starts the Kokoro worker on the first configured session.
 - **Capture:** `sounddevice` callback puts copies into a bounded drop-oldest
   queue (`MicrophoneStream`, 64 chunks); `AudioManager` is the sole owner;
-  the worker reads chunks and feeds Silero + `SpeechDetector`.
+  the worker reads chunks and feeds Silero + `SpeechDetector` during normal
+  capture, or feeds only the local wake engine while `AWAITING_WAKE`. Wake
+  engine inference runs on the same `assistant-worker` thread (bounded by mic
+  cadence, ~9 ms per 80 ms frame measured) — no extra wake thread is created.
 - **Kokoro:** separate persistent subprocess (`python -m app.voice.tts_worker`)
   so its memory can be reclaimed and a crash does not take down the UI; the
   manager restarts it lazily on the next request. `TTSManager` uses request ids

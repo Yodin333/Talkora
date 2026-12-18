@@ -20,11 +20,14 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 from app.core.events import (
     AssistantState,
     ErrorOccurred,
+    MicStatusChanged,
     ReplyDelta,
     ReplyFinished,
     ReplyStarted,
     StateChanged,
     UserUtterance,
+    WakeStateChanged,
+    WakeWordDetected,
 )
 from app.interface.bridge import EngineBridge
 from app.interface.components.confirm_dialog import ConfirmDialog
@@ -84,6 +87,15 @@ class FakeAssistant:
 
     def set_muted(self, muted) -> None:
         self.calls.append(("set_muted", bool(muted)))
+
+    def set_wake_word_enabled(self, enabled) -> None:
+        self.calls.append(("set_wake_word_enabled", bool(enabled)))
+
+    def set_wake_phrase(self, phrase) -> None:
+        self.calls.append(("set_wake_phrase", str(phrase)))
+
+    def push_to_talk(self) -> None:
+        self.calls.append(("push_to_talk",))
 
     def shutdown(self) -> None:
         self.shutdown_count += 1
@@ -880,6 +892,59 @@ def test_voice_controls_send_engine_commands(window, qt_app, fake_assistant):
     assert fake_assistant.named("set_muted") == [("set_muted", True), ("set_muted", False)]
 
 
+def test_voice_wake_controls_and_mic_indicator(window, qt_app, fake_assistant):
+    window.show_page("voice", animate=False)
+    qt_app.processEvents()
+    voice = window.voice_page()
+
+    # The engine is the source of truth for the live microphone indicator.
+    assert voice.mic_status_text() == "Microphone off"
+    fake_assistant.emit(MicStatusChanged(True, False, "Listening for Hey Jarvis"))
+    qt_app.processEvents()
+    assert voice.is_mic_active()
+    assert voice.mic_status_text() == "Microphone active"
+    assert "Hey Jarvis" in voice.mic_pill().toolTip()
+    fake_assistant.emit(MicStatusChanged(False, True, "Microphone muted"))
+    qt_app.processEvents()
+    assert not voice.is_mic_active()
+    assert voice.mic_status_text() == "Microphone muted"
+
+    # Wake state updates the toggle, phrase selector and chip together.
+    fake_assistant.emit(WakeStateChanged(True, "alexa", "Alexa", True, ""))
+    qt_app.processEvents()
+    assert voice.is_wake_enabled()
+    assert voice.wake_phrase_key() == "alexa"
+    assert voice.wake_selector().currentData() == "alexa"
+    assert "Alexa" in voice._wake_chip.text()
+    fake_assistant.emit(WakeStateChanged(False, "alexa", "Alexa", True, ""))
+    qt_app.processEvents()
+    assert not voice.is_wake_enabled()
+    assert not voice.wake_toggle().isChecked()
+    assert voice._wake_chip.text() == "Wake word: Off"
+    fake_assistant.emit(WakeStateChanged(True, "hey_mycroft", "Hey Mycroft", False, "model missing"))
+    qt_app.processEvents()
+    assert voice.wake_phrase_key() == "hey_mycroft"
+    assert "unavailable" in voice._wake_chip.text()
+
+    # UI controls push the same commands the engine uses.
+    voice.wake_toggle().click()
+    qt_app.processEvents()
+    assert fake_assistant.named("set_wake_word_enabled") == [
+        ("set_wake_word_enabled", False)
+    ]
+    voice.wake_selector().setCurrentIndex(voice.wake_selector().findData("hey_rhasspy"))
+    qt_app.processEvents()
+    assert fake_assistant.named("set_wake_phrase") == [("set_wake_phrase", "hey_rhasspy")]
+    voice.push_to_talk_button().click()
+    qt_app.processEvents()
+    assert fake_assistant.named("push_to_talk") == [("push_to_talk",)]
+
+    fake_assistant.emit(WakeWordDetected("Hey Rhasspy", 0.88))
+    qt_app.processEvents()
+    assert voice.last_detected_wake() == ("Hey Rhasspy", 0.88)
+    assert "Hey Rhasspy" in voice.mic_pill().toolTip()
+
+
 def test_voice_waveform_animation_tracks_visibility(window, qt_app, fake_assistant):
     voice = window.voice_page()
     waveform = voice.waveform()
@@ -1037,6 +1102,46 @@ def test_settings_sections(window, qt_app):
         qt_app.processEvents()
         assert settings.current_section() == key
         assert settings._section_buttons[key].isChecked()
+
+
+def test_settings_wake_controls_and_mic_status(window, qt_app, fake_assistant):
+    window.show_page("settings", animate=False)
+    qt_app.processEvents()
+    settings = window.settings_page()
+    settings._section_buttons["voice"].click()
+    qt_app.processEvents()
+
+    # Both the Voice section and the Privacy section show the same state.
+    assert settings.wake_toggle().isChecked()
+    fake_assistant.emit(WakeStateChanged(True, "alexa", "Alexa", True, ""))
+    qt_app.processEvents()
+    assert settings.wake_selector().currentData() == "alexa"
+    fake_assistant.emit(MicStatusChanged(True, False, "Listening for Alexa"))
+    qt_app.processEvents()
+    assert settings.privacy_mic_status_text() == "Microphone active"
+    fake_assistant.emit(MicStatusChanged(False, True, "Microphone muted"))
+    qt_app.processEvents()
+    assert settings.privacy_mic_status_text() == "Microphone muted"
+
+    settings.wake_toggle().click()
+    qt_app.processEvents()
+    assert fake_assistant.named("set_wake_word_enabled") == [
+        ("set_wake_word_enabled", False)
+    ]
+    assert not settings._privacy_wake_toggle.isChecked()
+
+    # The privacy toggle is the same command, not a separate local setting.
+    settings._privacy_wake_toggle.click()
+    qt_app.processEvents()
+    assert fake_assistant.named("set_wake_word_enabled")[-1] == (
+        "set_wake_word_enabled",
+        True,
+    )
+    assert settings.wake_toggle().isChecked()
+
+    settings.wake_selector().setCurrentIndex(settings.wake_selector().findData("hey_jarvis"))
+    qt_app.processEvents()
+    assert fake_assistant.named("set_wake_phrase") == [("set_wake_phrase", "hey_jarvis")]
 
 
 def test_settings_delete_history_clears_everything(window, qt_app, monkeypatch):

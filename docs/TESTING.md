@@ -21,7 +21,7 @@ Unit tests must run without a real API key, microphone, speaker or network.
 | TTS worker | Protocol unit tests with a fake worker subprocess (`tests/unit/test_tts_manager.py`); real worker smoke-tested manually | Local model cache |
 | Orchestrator (`Assistant`) | `tests/unit/test_assistant.py` — real `AudioManager` + fake mic/playback/VAD/STT/TTS/provider, small timings; 37 tests; `tests/unit/test_assistant_streaming.py` adds 7 streaming/cancel/TTS-error/barge-in cases | No |
 | Streaming + interruption | `tests/unit/test_streaming.py` (SentenceBuffer ja/en/ne rules), provider streaming cases in `test_ai_provider.py`, `test_assistant_streaming.py` (ordered non-overlapping playback before reply completion, stale-audio drops, Stop at provider/TTS/playback stages, timings) and UI/integration delta + timing tests; manual barge-in on speakers & headphones still to record | Manual part yes |
-| Wake word | False-activation clips + CPU measurement script (Stage 5) | Manual part yes |
+| Wake word | `tests/unit/test_wake_word.py` (catalog, atomic download/errors, fake-model buffering/int16 scaling/patience/cooldown/close), `tests/unit/test_assistant_wake.py` (wake wait vs push-to-talk, mute/disable mic closure, timeout, unavailable fallback), UI smoke + UI↔engine integration wake path; real ONNX measurement script `scripts/measure_wakeword.py` (CPU + false activations on synthetic clips/quiet noise) — results in Stage 5 record below | Synthetic ONNX run needs model files + audio; human mic room-noise check manual |
 | UI | Headless Qt smoke tests with `FakeAssistant` + real `EngineBridge` (`tests/unit/test_ui_smoke.py`) + UI→bridge→Assistant integration with fakes (`tests/integration/test_ui_engine_integration.py`) + real `windows`-platform screenshot review (Stage 2) | No |
 
 ## Stage 1 verification record (2026-12-17)
@@ -338,12 +338,112 @@ chars). No key or `.env` contents were logged.
   speakers vs headphones (same pending item as Stage 3; automated barge-in uses
   synthetic mic chunks).
 
+## Stage 5 verification record (2026-12-18)
+
+### Automated tests — 266 passed (+26 new tests)
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'; $env:QT_QPA_PLATFORM='offscreen'
+.\venv\Scripts\python.exe -m pytest -q
+.\venv\Scripts\python.exe -m compileall -q app scripts tests
+```
+
+**Result:** **266 passed** (253 unit + 13 integration), `compileall` exit 0.
+New tests:
+
+- `tests/unit/test_wake_word.py` (12): phrase catalog/default/unknown fallback;
+  immediate `WakeWordError` when not ready/not 16 kHz; lazy download-once +
+  reuse with injected downloader; existing files not re-downloaded; offline and
+  tiny-download safe errors; ONNX load failure wrapped/state unready; atomic
+  `.part` downloader + error wrapping; phrase switch reloads selected model and
+  same-phrase no-op; 512-sample chunk accumulation to 1280-sample frames with
+  float32→int16 scaling and int16 pass-through; patience threshold/streak reset/
+  cooldown/label/reset; empty chunks + model exception wrapping; close unloads
+  and can reload. Uses fake ONNX model via `_load_onnx_model` seam — no real
+  model files/network.
+- `tests/unit/test_assistant_wake.py` (11): `WakeStateChanged`/`MicStatusChanged`
+  events on wake wait; non-wake audio reaches only wake engine (VAD/STT
+  untouched); wake detection → one capture → reply → back to `awaiting_wake`;
+  capture timeout returns to waiting; mute closes mic/status and unmute resumes
+  waiting; wake disabled closes mic and Push to talk captures one turn; wake
+  disabled from start never opens mic until PTT; PTT while wake enabled;
+  PTT timeout returns `idle`; phrase switch reloads/reports label; wake engine
+  load failure/unavailable emits safe error + PTT fallback (not retried forever);
+  wake processing error marks unavailable until disabled/re-enabled; shutdown
+  closes wake engine + mic.
+- `tests/unit/test_ui_smoke.py` (2 new; 36 total): Voice wake controls/mic
+  indicator: mic pill active/muted/off, wake toggle+phrase state sync, chip text,
+  detection tooltip, toggle/selector/PTT emit bridge commands; Settings wake
+  toggle/phrase + shared Privacy toggle and live mic status. Existing state
+  rendering covers new `awaiting_wake` state and button-text disjointness.
+- `tests/integration/test_ui_engine_integration.py` (1 new; 13 total):
+  end-to-end real MainWindow + EngineBridge + Assistant worker with fake wake:
+  `awaiting_wake` + mic open, normal audio only wake-scored with no STT, wake
+  phrase → `listening` → reply playback → back to `awaiting_wake`, wake toggle
+  off closes mic, Push to talk fallback opens mic for one manual capture.
+
+**Notes:** `tests/unit/test_ui_translation.py`
+`test_copy_feedback_and_theme_switch_updates_icons` is pre-existing and failed
+on this machine because the 1.2 s "Copied" reset timer expired during the
+~2.2 s offscreen theme re-polish; the test now stops `page._copy_timer` before
+switching themes so it checks icon refresh during copy feedback, not wall-clock
+speed. Product behavior unchanged. Wake word UI is covered by the new tests
+above; human microphone false-wake/speaker checks remain manual.
+
+**Stabilized pre-existing test race:** `tests/unit/test_ui_translation.py`
+`test_copy_feedback_and_theme_switch_updates_icons` failed on this machine
+because the 1.2 s "Copied" reset timer expired during the ~2.2 s offscreen
+theme re-polish; the test now stops `page._copy_timer` before switching themes
+so it checks icon refresh during copy feedback, not wall-clock speed. Product
+behavior unchanged.
+
+### Real openWakeWord ONNX measurement (2026-12-18)
+
+Models used were the official v0.5.1 ONNX files (`melspectrogram.onnx`
+1,087,958 B, `embedding_model.onnx` 1,326,578 B, `hey_jarvis_v0.1.onnx`
+1,271,370 B) downloaded to a temp directory (not committed); script is
+`scripts/measure_wakeword.py` (local QA tool, not part of pytest/runtime).
+
+```powershell
+.\venv\Scripts\python.exe scripts\measure_wakeword.py `
+  --models-dir "$env:TEMP\opencode\oww_models" `
+  --clips-dir "$env:TEMP\opencode\oww_clips_clean" `
+  --positive-clip "$env:TEMP\opencode\oww_clips_clean\positive_hey_jarvis.wav" `
+  --seconds 60
+```
+
+Synthetic clips were generated with Kokoro TTS (`--synthesize-dir`) and
+resampled to 16 kHz mono: 2 positive "Hey Jarvis" clips, 4 English negative
+utterances and 2 Japanese negative utterances (total 17.1 s negatives). No
+human voice was recorded.
+
+| Measurement | Result |
+|---|---|
+| Single-process CPU, 60 s low-amplitude noise fed as app 512-sample chunks (750 frames) | wall 6.69 s, CPU 6.48 s, **8.9 ms/frame wall / 8.65 ms/frame CPU**, realtime factor 0.111 → **~10.8% of one core** at real-time listening (97% of one core only when feeding as fast as possible) |
+| Quiet-noise detections | **0** |
+| Synthetic negative clips (6 clips, 17.1 s) | **0 false activations** (max score 0.000) |
+| Synthetic positive "Hey Jarvis" clips (2) | **2/2 detected** (max scores 0.999 / 0.998) |
+| ONNX load wall time (`ensure_ready`) | ~5.1–8.6 s across runs (varies with machine load) |
+
+**Honest limits:** synthetic TTS speech and quiet deterministic noise only —
+real room noise, TV/music, human accent variation and Japanese/Nepali speech
+false-wake behaviour are **not yet tested**; no echo cancellation, so open
+speakers can self-trigger wake/barge-in (headphones recommended).
+
+### Live/wake human hardware record (pending)
+
+| Test | Status | Notes |
+|---|---|---|
+| Real ONNX wake engine: quiet noise + synthetic negative/positive clips + CPU | ✅ measured 2026-12-18 (above) | Not human speech/room |
+| Human microphone wake-word activation in GUI | ⏳ pending manual | Needs user at laptop; record false activations/room noise |
+| Human microphone voice loop + real audible playback; speakers vs headphones barge-in | ⏳ pending manual | Same pending item as Stages 3–4 |
+
 ## Manual test checklist (to fill in each later stage)
 
 - [~] Stage 2: launch app, navigate all pages, switch theme, resize window, copy message, Japanese/Nepali text rendering — automated tests + real-platform screenshot review passed (2026-12-17); a short human click-through by the user is still recommended (e.g., window resize and focus/keyboard feel)
 - [~] Stage 3: real mic → transcript; text chat → voice reply; interrupt while speaking (speakers, then headphones) — component-level real smoke (real mic open/read, real playback, real Silero/Whisper/Kokoro TTS→STT), live Groq text + real-model voice loop/barge-in (synthetic mic audio) and live text+voice typed-reply smoke (fake playback, no mic) passed 2026-12-17; human voice test via the real microphone and speakers-vs-headphones barge-in comparison still pending
 - [x] Stage 4: first-sentence audio starts before full reply; no overlapping audio; cancel at every stage; stale audio never plays — automated fake-provider/TTS/playback tests pass (2026-12-18); live Groq streaming smoke passed; human barge-in comparison still pending
-- [ ] Stage 5: wake word activates from idle; disabled → mic inactive; false activation count; CPU usage
+- [~] Stage 5: wake word activates from idle; disabled → mic inactive; false activation count; CPU usage — automated wake/mute/disable/PTT/timeouts + real ONNX CPU (8.9 ms/frame, ~10.8% of one core) and synthetic clips (0/6 negatives, 2/2 positives) passed 2026-12-18; human microphone/room-noise wake test pending
 - [ ] Stage 6: restart app → history restored; search/rename/delete; memories edit/delete; memory toggle off persists
 - [ ] Stage 7: change settings → restart → values persist; invalid values rejected with feedback
 - [ ] Stage 8: disconnect mic during listen; turn off network during reply; kill Kokoro worker; clean shutdown without orphan processes

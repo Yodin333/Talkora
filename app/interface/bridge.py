@@ -17,13 +17,17 @@ from PySide6.QtCore import QObject, Signal
 from app.core.events import (
     AssistantEvent,
     ErrorOccurred,
+    MicStatusChanged,
     ReplyDelta,
     ReplyFinished,
     ReplyStarted,
     StateChanged,
     TimingEvent,
     UserUtterance,
+    WakeStateChanged,
+    WakeWordDetected,
 )
+from app.voice.wake_word import wake_phrase_choices
 from app.translation.language_detector import LANGUAGES, SUPPORTED_PAIRS
 from app.translation.translation_manager import (
     MAX_TEXT_CHARS,
@@ -45,6 +49,9 @@ class EngineBridge(QObject):
     reply_finished = Signal(str, bool)  # text, cancelled
     error_occurred = Signal(str)
     timing = Signal(object)  # TimingEvent (see app.core.events)
+    wake_state_changed = Signal(bool, str, str, bool, str)  # enabled, key, label, available, detail
+    wake_detected = Signal(str, float)  # phrase label, score
+    mic_status_changed = Signal(bool, bool, str)  # active, muted, detail
 
     # Offline translation events (queued to the GUI thread automatically).
     translation_started = Signal(str, str, str)  # request id, from code, to code
@@ -91,6 +98,20 @@ class EngineBridge(QObject):
             self.error_occurred.emit(event.message)
         elif isinstance(event, TimingEvent):
             self.timing.emit(event)
+        elif isinstance(event, WakeWordDetected):
+            self.wake_detected.emit(event.phrase, float(event.score))
+        elif isinstance(event, WakeStateChanged):
+            self.wake_state_changed.emit(
+                bool(event.enabled),
+                event.phrase,
+                event.label,
+                bool(event.available),
+                event.detail,
+            )
+        elif isinstance(event, MicStatusChanged):
+            self.mic_status_changed.emit(
+                bool(event.active), bool(event.muted), event.detail
+            )
 
     # ------------------------------------------ translation events/commands
     def _on_translation_event(self, event) -> None:
@@ -181,6 +202,10 @@ class EngineBridge(QObject):
     def translation_max_chars() -> int:
         return MAX_TEXT_CHARS
 
+    @staticmethod
+    def wake_phrase_choices() -> tuple[tuple[str, str], ...]:
+        return wake_phrase_choices()
+
     # ------------------------------------------------------------- history
     def set_history(self, history: Sequence[dict]) -> None:
         cleaned = [
@@ -221,6 +246,15 @@ class EngineBridge(QObject):
 
     def set_muted(self, muted: bool) -> None:
         self._assistant.set_muted(bool(muted))
+
+    def set_wake_word_enabled(self, enabled: bool) -> None:
+        self._assistant.set_wake_word_enabled(bool(enabled))
+
+    def set_wake_phrase(self, phrase: str) -> None:
+        self._assistant.set_wake_phrase(str(phrase))
+
+    def push_to_talk(self) -> None:
+        self._assistant.push_to_talk()
 
     def shutdown(self) -> None:
         translation_remover = getattr(self._translation, "remove_listener", None)

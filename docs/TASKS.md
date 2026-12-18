@@ -1,7 +1,7 @@
 # Tasks
 
 Legend: `[x]` done & verified · `[ ]` not started · `[~]` in progress.
-Current focus: Stage 5 — Wake word (Stages 0–4 done).
+Current focus: Stage 5 — Wake word **complete** (automated + real ONNX measurement; human mic check pending); Stage 6 — Memory is next.
 Update after every meaningful work session.
 
 ## Stage 0 — Inspection and planning ✅
@@ -96,11 +96,12 @@ Implementation:
 
 ## Stage 5 — Wake word
 
-- [ ] Compare and select lightweight local engine (openWakeWord vs Porcupine vs Vosk — see D-006)
-- [ ] Mic active indicator + mute/disable controls; mic inactive when feature disabled
-- [ ] Wake detection separate from normal STT; configurable/selectable wake phrase where supported
-- [ ] False-activation and CPU usage measurements
-- [ ] Push-to-talk / manual activation fallback
+- [x] Compare and select lightweight local engine (openWakeWord vs Porcupine vs Vosk — D-006 → final D-028): openWakeWord local ONNX, no account/paid service; PySide6-free `WakeWordEngine` seam
+- [x] Mic active indicator + mute/disable controls; mic inactive when feature disabled: live mic pill/status in Voice page + Settings, wake toggle + phrase selector, mute/disable closes microphone (`MicStatusChanged`, `WakeStateChanged`)
+- [x] Wake detection separate from normal STT; configurable/selectable built-in English wake phrase where supported: wake engine scores mic chunks only while `awaiting_wake`; VAD/STT run only after detection; catalog Hey Jarvis (default) / Alexa / Hey Mycroft / Hey Rhasspy
+- [x] False-activation and CPU usage measurements: `scripts/measure_wakeword.py` → 0/6 synthetic negative clips (17.1 s), 0 quiet-noise detections over 60 s, 2/2 synthetic positive clips; ~8.9 ms/frame wall / 8.65 ms CPU (~10.8% of one core at real time); recorded in `docs/TESTING.md` / D-028; human room-noise check still recommended
+- [x] Push-to-talk / manual activation fallback: `Assistant.push_to_talk()` / Voice page button captures one utterance without wake phrase; wake engine unavailable/failure falls back to Push to talk; 8 s capture timeout returns to `idle`
+- [x] Automated tests + docs: +26 tests (266 passed), compileall clean, terse UI wording, one-time model download + safe errors, shutdown closes wake engine/mic; human microphone hardware check pending (see `docs/TESTING.md`)
 
 ## Stage 6 — Memory
 

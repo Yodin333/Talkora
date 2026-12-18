@@ -113,12 +113,21 @@ class MainWindow(QMainWindow):
         self._stack.setObjectName("PageStack")
         self._pages: dict[str, QWidget] = {
             "chat": ChatPage(self._theme, self._store, self._bridge, self._stack),
-            "voice": VoicePage(self._theme, self._stack),
+            "voice": VoicePage(
+                self._theme,
+                self._stack,
+                wake_phrases=self._bridge.wake_phrase_choices(),
+            ),
             "translation": TranslationPage(self._theme, self._bridge, self._stack),
             "history": HistoryPage(self._theme, self._store, self._stack),
             "memory": MemoryPage(self._theme, self._store, self._stack),
             "activity": ActivityPage(self._theme, self._stack),
-            "settings": SettingsPage(self._theme, self._store, self._stack),
+            "settings": SettingsPage(
+                self._theme,
+                self._store,
+                self._stack,
+                wake_phrases=self._bridge.wake_phrase_choices(),
+            ),
         }
         self._page_order: list[str] = []
         for key in PAGE_KEYS:
@@ -160,6 +169,18 @@ class MainWindow(QMainWindow):
         voice.stop_requested.connect(self._bridge.stop_response)
         voice.restart_requested.connect(self._bridge.restart_session)
         voice.mute_changed.connect(self._bridge.set_muted)
+        voice.wake_enabled_changed.connect(self._bridge.set_wake_word_enabled)
+        voice.wake_phrase_changed.connect(self._bridge.set_wake_phrase)
+        voice.push_to_talk_requested.connect(self._bridge.push_to_talk)
+        self._bridge.mic_status_changed.connect(voice.set_mic_status)
+        self._bridge.wake_state_changed.connect(voice.set_wake_state)
+        self._bridge.wake_detected.connect(voice.on_wake_detected)
+
+        # Settings voice controls <-> engine (same commands as Voice page)
+        settings.wake_enabled_changed.connect(self._bridge.set_wake_word_enabled)
+        settings.wake_phrase_changed.connect(self._bridge.set_wake_phrase)
+        self._bridge.wake_state_changed.connect(settings.set_wake_state)
+        self._bridge.mic_status_changed.connect(settings.set_mic_status)
 
         # Translation page <-> engine
         self._bridge.translation_started.connect(translation.on_translation_started)

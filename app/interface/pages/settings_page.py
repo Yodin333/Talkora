@@ -8,7 +8,7 @@ in Stage 7 — the page says so in its preview banner.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -44,14 +43,33 @@ _SECTIONS: tuple[tuple[str, str], ...] = (
     ("privacy", "Privacy"),
 )
 
+_DEFAULT_WAKE_PHRASES: tuple[tuple[str, str], ...] = (
+    ("hey_jarvis", "Hey Jarvis"),
+    ("alexa", "Alexa"),
+    ("hey_mycroft", "Hey Mycroft"),
+    ("hey_rhasspy", "Hey Rhasspy"),
+)
+
 
 class SettingsPage(QWidget):
     theme_requested = Signal(str)
+    wake_enabled_changed = Signal(bool)
+    wake_phrase_changed = Signal(str)
 
-    def __init__(self, theme: ThemeManager, store: MockStore, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        theme: ThemeManager,
+        store: MockStore,
+        parent: QWidget | None = None,
+        *,
+        wake_phrases: Sequence[tuple[str, str]] | None = None,
+    ) -> None:
         super().__init__(parent)
         self._theme = theme
         self._store = store
+        self._wake_phrases = tuple(wake_phrases) if wake_phrases else _DEFAULT_WAKE_PHRASES
+        self._wake_enabled = True
+        self._wake_phrase_key = "hey_jarvis"
         self._section_buttons: dict[str, NavItem] = {}
         self._pages: dict[str, QWidget] = {}
 
@@ -295,21 +313,31 @@ class SettingsPage(QWidget):
         layout.addWidget(card)
 
         card, card_layout = self._group("Wake word & microphone")
-        self._wake_toggle = self._toggle(False)
+        self._wake_toggle = self._toggle(True)
+        self._wake_toggle.setAccessibleName("Wake word enabled")
+        self._wake_toggle.toggled.connect(self._on_wake_toggled)
         card_layout.addWidget(
             self._row(
                 card,
                 "Wake word",
-                "Hands-free activation is planned for Stage 5. Off means the microphone is never opened in the background.",
+                "Local wake-word listening while Voice mode is open. Off closes the microphone until Push to talk.",
                 self._wake_toggle,
             )
         )
-        self._wake_phrase = QLineEdit("Hey Assistant", card)
-        self._wake_phrase.setEnabled(False)
+        self._wake_phrase = self._combo(
+            [label for _key, label in self._wake_phrases],
+            data=[key for key, _label in self._wake_phrases],
+        )
         self._wake_phrase.setMaximumWidth(220)
-        self._wake_phrase.setToolTip("Wake phrase selection arrives in Stage 5")
+        self._wake_phrase.setToolTip("Built-in local wake phrases")
+        self._wake_phrase.currentIndexChanged.connect(self._on_wake_phrase_changed)
         card_layout.addWidget(
-            self._row(card, "Wake phrase", "Disabled placeholder — configurable once the wake-word engine is chosen.", self._wake_phrase)
+            self._row(
+                card,
+                "Wake phrase",
+                "Select the built-in phrase detected locally on this device.",
+                self._wake_phrase,
+            )
         )
         self._mute_toggle = self._toggle(False)
         card_layout.addWidget(
@@ -410,16 +438,23 @@ class SettingsPage(QWidget):
         layout.addWidget(card)
 
         card, card_layout = self._group("Microphone & wake word")
-        mic_pill = StatusPill(self._theme, "Inactive — engine not started (Stage 3)", "neutral", card)
-        card_layout.addWidget(
-            self._row(card, "Microphone status", "The microphone is never opened in this UI preview.", mic_pill)
-        )
-        self._privacy_wake_toggle = self._toggle(False)
+        self._privacy_mic_pill = StatusPill(self._theme, "Microphone off", "neutral", card)
         card_layout.addWidget(
             self._row(
                 card,
-                "Background wake word",
-                "Planned for Stage 5. Off means no background listening, ever.",
+                "Microphone status",
+                "Live microphone state from the voice engine. Audio is never uploaded for wake detection.",
+                self._privacy_mic_pill,
+            )
+        )
+        self._privacy_wake_toggle = self._toggle(True)
+        self._privacy_wake_toggle.setAccessibleName("Background wake word")
+        self._privacy_wake_toggle.toggled.connect(self._on_privacy_wake_toggled)
+        card_layout.addWidget(
+            self._row(
+                card,
+                "Wake word listening",
+                "Disabled means the microphone stays closed until Push to talk.",
                 self._privacy_wake_toggle,
             )
         )
@@ -584,6 +619,69 @@ class SettingsPage(QWidget):
 
     def delete_button(self) -> QPushButton:
         return self._delete_btn
+
+    def wake_toggle(self) -> ToggleSwitch:
+        return self._wake_toggle
+
+    def wake_selector(self) -> QComboBox:
+        return self._wake_phrase
+
+    def privacy_mic_status_text(self) -> str:
+        return self._privacy_mic_pill.text()
+
+    def set_wake_state(
+        self,
+        enabled: bool,
+        phrase_key: str,
+        label: str = "",
+        available: bool = True,
+        detail: str = "",
+    ) -> None:
+        self._wake_enabled = bool(enabled)
+        if self._wake_toggle.isChecked() != self._wake_enabled:
+            self._wake_toggle.set_checked_silently(self._wake_enabled)
+        if self._privacy_wake_toggle.isChecked() != self._wake_enabled:
+            self._privacy_wake_toggle.set_checked_silently(self._wake_enabled)
+        index = self._wake_phrase.findData(str(phrase_key))
+        if index >= 0:
+            if self._wake_phrase.currentIndex() != index:
+                self._wake_phrase.blockSignals(True)
+                self._wake_phrase.setCurrentIndex(index)
+                self._wake_phrase.blockSignals(False)
+            self._wake_phrase_key = str(phrase_key)
+        tooltip = detail or (
+            f"Listening for {label}" if label else "Built-in local wake phrases"
+        )
+        self._wake_phrase.setToolTip(tooltip)
+
+    def set_mic_status(self, active: bool, muted: bool = False, detail: str = "") -> None:
+        if muted:
+            text, tone = "Microphone muted", "warning"
+        elif active:
+            text, tone = "Microphone active", "info"
+        else:
+            text, tone = "Microphone off", "neutral"
+        self._privacy_mic_pill.set_status(text, tone)
+        self._privacy_mic_pill.setToolTip(detail or text)
+
+    # -------------------------------------------------------------- internals
+    def _on_wake_toggled(self, checked: bool) -> None:
+        self._wake_enabled = bool(checked)
+        if self._privacy_wake_toggle.isChecked() != self._wake_enabled:
+            self._privacy_wake_toggle.set_checked_silently(self._wake_enabled)
+        self.wake_enabled_changed.emit(bool(checked))
+
+    def _on_privacy_wake_toggled(self, checked: bool) -> None:
+        self._wake_enabled = bool(checked)
+        if self._wake_toggle.isChecked() != self._wake_enabled:
+            self._wake_toggle.set_checked_silently(self._wake_enabled)
+        self.wake_enabled_changed.emit(bool(checked))
+
+    def _on_wake_phrase_changed(self, index: int) -> None:
+        key = self._wake_phrase.itemData(index)
+        if key:
+            self._wake_phrase_key = str(key)
+            self.wake_phrase_changed.emit(str(key))
 
     # -------------------------------------------------------------- internals
     def _on_theme_combo_changed(self, index: int) -> None:

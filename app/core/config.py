@@ -68,6 +68,15 @@ class AppPaths:
         """Directory holding offline translation engine data and models."""
         return self.data_dir / "translation"
 
+    @property
+    def wakeword_dir(self) -> Path:
+        """Directory holding the local wake-word engine's model files."""
+        return self.data_dir / "wakeword"
+
+    @property
+    def wakeword_models_dir(self) -> Path:
+        return self.wakeword_dir / "models"
+
     def ensure(self) -> "AppPaths":
         """Create the runtime data directories if they do not exist yet."""
         for directory in (self.data_dir, self.logs_dir, self.audio_cache_dir):

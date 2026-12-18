@@ -71,7 +71,7 @@ to stderr. Cancellation drops late replies by id. This is **sentence-level**
 streaming, never described as token-level audio streaming.
 
 ## D-006 — Wake-word engine: evaluate lightweight local options, provisional openWakeWord
-**Date:** 2026-12-17 · **Status:** Proposed (final choice in Stage 5 after measurements)
+**Date:** 2026-12-17 · **Status:** Superseded by D-028 (2026-12-18) — final selection openWakeWord
 
 | Option | Pros | Cons |
 |---|---|---|
@@ -84,7 +84,16 @@ settings, local-only, disabled by default if CPU/false-activation is poor; fall
 back to push-to-talk. Keep engine behind `wake_word.py` interface so a different
 backend can replace it. Never upload mic audio for wake detection.
 
-## D-007 — Runtime data lives under `%LOCALAPPDATA%\PersonalAI`
+- **Stage 5 wake word (D-028):** `openwakeword==0.6.0` added to
+  `requirements.txt` / `requirements.lock.txt` (adds `scipy==1.17.1`,
+  `scikit-learn==1.9.1`, `narwhals==2.31.0`, `threadpoolctl==3.8.0`, ~45 MB;
+  `onnxruntime==1.32.0` was already present). Selected for local ONNX wake
+  detection with no account/paid service and a swappable engine seam; the
+  first Voice session downloads ~3.6 MB of ONNX model files into
+  `<data_dir>/wakeword/models` (one-time). Alternative engines (Porcupine
+  access key/licensing, Vosk grammar heavier RAM/CPU) were rejected for v1.
+
+## D-007 - Runtime data lives under `%LOCALAPPDATA%\PersonalAI`
 **Date:** 2026-12-17 · **Status:** Accepted
 
 SQLite database, logs and generated audio cache go to the per-user data dir
@@ -540,3 +549,75 @@ Scope added after Stage 4 review (2026-12-18); Stage 5 (wake word) and Stage 6
   for personalization and voice selection; Stage 7.5 holds the larger provider
   + catalog extensions so Stage 7 remains cohesive and Stage 8's stability pass
   covers both new surfaces. No implementation is added before Stage 5 starts.
+
+## D-028 - Stage 5 wake word: openWakeWord (local ONNX), built-in English phrases, push-to-talk fallback
+**Date:** 2026-12-18 · **Status:** Accepted
+
+**Comparison (revisit of D-006):**
+
+| Option | Pros | Cons | Decision |
+|---|---|---|---|
+| **openWakeWord** (`openwakeword==0.6.0`, ONNX Runtime, Apache-2.0) | Local CPU inference, no account/key, small shared feature models + one phrase model, pip-installable, easy interface seam | Only built-in English phrases without training; first use downloads ~3.6 MB ONNX files; no Nepali/Japanese phrase | **Selected** |
+| Porcupine (Picovoice) | Accurate, easy custom phrases, low CPU | Requires access key, not fully open source, licensing limits for custom phrases | Rejected for v1 (key/account + licensing) |
+| Vosk small model + grammar | Any phrase incl. Japanese/Nepali, offline | Higher RAM/CPU than openWakeWord; extra model/grammar complexity and larger download | Rejected for v1 (budget/CPU; can swap behind `WakeWordEngine` later) |
+
+**Selection and integration:**
+
+- `app/voice/wake_word.py` is PySide6-free and exposes `WakeWordEngine`
+  protocol, `OpenWakeWordEngine`, `WakeDetection`, the built-in catalog
+  (`WAKE_PHRASES`: Hey Jarvis [default], Alexa, Hey Mycroft, Hey Rhasspy) and
+  `get_wake_phrase` fallback. `app/core/bootstrap.py` injects a real
+  `OpenWakeWordEngine(paths.wakeword_models_dir)` into `Assistant`;
+  `wake_models` live under `%LOCALAPPDATA%\PersonalAI\wakeword\models`.
+- Model files (`melspectrogram.onnx`, `embedding_model.onnx`, and the selected
+  phrase model) are downloaded lazily/once by `OpenWakeWordEngine.ensure_ready`
+  from the official openWakeWord v0.5.1 GitHub release (atomic `.part` then
+  replace, 30 s timeout, size sanity check, user-safe `WakeWordError`).
+  Audio scoring is 100% local; **microphone audio/features are never uploaded**
+  and wake inference never calls the provider/STT/network.
+- Microphone audio is 16 kHz float32 [-1, 1] on 512-sample (32 ms) chunks;
+  the engine buffers to 1280-sample (80 ms) frames and scales float32 to int16
+  PCM-range before calling openWakeWord's `Model.predict` (required because
+  openWakeWord's mel-spectrogram preprocessor casts to int16). Detection uses
+  threshold 0.5, 2 consecutive frames above threshold, 1.5 s cooldown and a
+  model reset between phrases/turns.
+- **Orchestrator policy (`Assistant`):** `wake_enabled=True` opens the mic only
+  while awaiting a local wake phrase (`AWAITING_WAKE`), feeds chunks only to
+  the wake engine (never VAD/STT/provider), then performs one normal VAD/STT
+  capture/reply and returns to wake waiting. Wake off/unavailable/muted keeps
+  the microphone closed and shows `IDLE`; push-to-talk (`push_to_talk()`)
+  opens the mic for one utterance and falls back to `IDLE`. Post-wake capture
+  has an 8 s timeout and closes the mic if wake is disabled mid-capture.
+  Disabling the feature never leaves the mic open. Engine warmup is lazy on
+  the first configured voice session; the legacy direct-listen path is kept
+  for tests/backward compatibility when `wake=None`.
+- **UI:** Voice page has a live mic status pill driven by `MicStatusChanged`
+  (`Microphone active / muted / off`), wake toggle, phrase selector
+  (built-in catalog), Push to talk button and wake-detection feedback; Settings
+  Voice/Privacy expose the same wake toggle/phrase and live mic status. All UI
+  wiring goes through `EngineBridge` commands/signals; UI never imports the
+  wake engine or audio/STT libraries. Events added: `WakeWordDetected`,
+  `WakeStateChanged`, `MicStatusChanged`; state `awaiting_wake`.
+- **Dependency trade-off:** `openwakeword==0.6.0` pulls `onnxruntime==1.32.0`
+  (already present transitively), `scipy==1.17.1`, `scikit-learn==1.9.1`,
+  `narwhals==2.31.0`, `threadpoolctl==3.8.0` (~45 MB installed) and model
+  files ~3.6 MB. No paid service, no account, no bundled LLM. Lock updated
+  (`requirements.lock.txt`).
+
+**Measurements (2026-12-18, `scripts/measure_wakeword.py`, this laptop, CPU):**
+
+- Single-process CPU, 60 s of low-amplitude deterministic noise fed as app
+  512-sample chunks/750 frames: wall 6.69 s, CPU 6.48 s, **8.9 ms/frame wall /
+  8.65 ms/frame CPU**, **realtime factor 0.111** (about **10.8% of one core**
+  while listening in real time; 97% of one core only when feeding as fast as
+  possible), **0 quiet-noise detections**. ONNX load ~5–8.6 s (varies with
+  machine load).
+- Synthetic Kokoro TTS clips (16 kHz, no human voice): **6 negative clips
+  (17.1 s English/Japanese speech) -> 0 false activations** (max score 0.000);
+  **2 positive "Hey Jarvis" clips -> 2/2 detected** (max scores 0.999/0.998).
+  Detection uses two frames above 0.5, so a single bad frame does not trigger.
+- **Limits:** these are synthetic/quiet-audio measurements, not a human
+  microphone field test; false wakes on real room noise/speakers and Japanese/
+  Nepali speech are still to be checked manually. No echo cancellation:
+  speaker playback can be picked up by the mic on open speakers (headphones
+  recommended; same caveat as barge-in D-019).

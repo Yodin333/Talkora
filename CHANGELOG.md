@@ -6,6 +6,41 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-18 (Stage 5 — Wake word)
+
+- **Local wake word (openWakeWord 0.6.0 ONNX, no account/paid cloud).**
+  `app/voice/wake_word.py` provides a PySide6-free `WakeWordEngine` seam,
+  `OpenWakeWordEngine` with one-time atomic download (~3.6 MB) of the shared
+  feature models + selected phrase model into
+  `%LOCALAPPDATA%\PersonalAI\wakeword\models`, int16 PCM frame buffering,
+  threshold/patience/cooldown tuning and safe `WakeWordError` handling. Audio
+  scoring is completely local: wake-wait microphone audio is never sent to STT,
+  the provider, or the network.
+- **Built-in selectable wake phrases:** Hey Jarvis (default), Alexa, Hey
+  Mycroft, Hey Rhasspy; phrase switch reloads the selected ONNX model. Custom
+  Japanese/Nepali phrases remain a future backend/training option.
+- **Wake session + microphone controls:** Voice mode waits in `awaiting_wake`
+  feeding chunks only to the wake engine; detection starts one normal
+  VAD/STT capture/reply and returns to wake waiting (8 s capture timeout).
+  Wake off/muted/unavailable keeps the microphone closed; disabling during
+  post-wake capture closes it immediately. Added `set_wake_word_enabled`,
+  `set_wake_phrase`, `push_to_talk`, `WakeWordDetected`/`WakeStateChanged`/
+  `MicStatusChanged` events and `awaiting_wake` state.
+- **Push-to-talk fallback:** Voice page button and `Assistant.push_to_talk()`
+  capture one utterance without the wake phrase; also used automatically with a
+  safe message when the wake model cannot download/load (8 s timeout, idle).
+- **UI:** live microphone status indicator on Voice page and Settings
+  Voice/Privacy, wake toggle, phrase selector, Push to talk button and
+  detection feedback; wired through `EngineBridge` commands/signals.
+- **Measurements and tests:** `scripts/measure_wakeword.py` (local QA) reports
+  8.9 ms/frame wall / 8.65 ms CPU (~10.8% of one core at real time), 0
+  quiet-noise detections, 0/6 false activations on 17.1 s synthetic negative
+  clips and 2/2 positive detections; ONNX load ~5–8.6 s. Added 26 tests
+  (`test_wake_word.py`, `test_assistant_wake.py`, UI smoke + integration) →
+  **266 passed**; stabilized a pre-existing translation copy-feedback timer
+  race in its test. Human microphone/room-noise and speaker echo checks remain
+  pending; `openwakeword==0.6.0` pinned in requirements/lock (D-028).
+
 ### Added — 2026-12-18 (Stage 4 — Streaming pipeline)
 
 - **Streaming replies and sentence-level speech.** Groq replies now stream via

@@ -29,3 +29,7 @@ class TTSError(VoiceError):
 
 class TTSCancelled(VoiceError):
     """A speech request was cancelled before it finished."""
+
+
+class WakeWordError(VoiceError):
+    """The local wake-word engine could not load or score audio."""

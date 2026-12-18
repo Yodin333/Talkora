@@ -20,6 +20,7 @@ from app.voice.audio_manager import AudioManager
 from app.voice.speech_to_text import SpeechToText
 from app.voice.text_to_speech import TTSManager
 from app.voice.vad import SileroVadModel
+from app.voice.wake_word import DEFAULT_WAKE_PHRASE, OpenWakeWordEngine
 
 from .assistant import Assistant
 from .config import get_paths, load_env
@@ -36,9 +37,10 @@ def create_assistant(
     * Ensures the runtime data directories exist (``%LOCALAPPDATA%/PersonalAI``).
     * Loads the project ``.env`` (``GROQ_API_KEY``) without overriding real
       environment variables and without logging values.
-    * Models are **not** loaded here: the Assistant warms VAD, Whisper and the
-      speech worker lazily on the first voice session. Argos Translate is
-      imported lazily on the first offline translation, never at startup.
+    * Models are **not** loaded here: the Assistant warms VAD, Whisper, the
+      local wake-word model and the speech worker lazily on the first voice
+      session. Argos Translate is imported lazily on the first offline
+      translation, never at startup.
     * Offline translation is attached to the Assistant and shares the single
       ``AudioManager`` and ``TTSManager``.
     """
@@ -47,6 +49,7 @@ def create_assistant(
 
     audio = AudioManager()
     tts = TTSManager(paths.audio_cache_dir)
+    wake = OpenWakeWordEngine(paths.wakeword_models_dir, phrase=DEFAULT_WAKE_PHRASE)
     assistant = Assistant(
         audio=audio,
         vad=SileroVadModel(),
@@ -54,6 +57,9 @@ def create_assistant(
         tts=tts,
         provider=GroqProvider(),
         history_provider=history_provider,
+        wake=wake,
+        wake_enabled=True,
+        wake_phrase=DEFAULT_WAKE_PHRASE,
     )
     translation = TranslationManager(
         translator=ArgosTranslator(paths.translation_dir),

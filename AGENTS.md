@@ -20,13 +20,17 @@ needed to continue belongs in this repository.
   folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stages 0–4 implemented (Stage 4 = sentence-level streaming
-  reply → speech with cancellable `stream_chat`, `SentenceBuffer` ja/en/ne,
-  bounded queue/audio pipeline, ordered playback, timing events; **240 tests
-  passing**). Typed replies can be text-only (default) or text + spoken voice
-  via the composer toggle (D-024). Live Groq streaming smoke passed
-  2026-12-17/18 (9 deltas, first token ~1.8 s). Human microphone /
-  speakers-vs-headphones check still recommended. **Stage 5 (wake word) is next.**
+- **Status:** Stages 0–5 implemented (Stage 5 = local openWakeWord wake word
+  with built-in phrase catalog, `awaiting_wake` session loop, live mic
+  indicator, enable/disable/mute, Push to talk fallback, and real ONNX CPU/false-
+  activation measurements; Stage 4 = sentence-level streaming reply → speech
+  with cancellable `stream_chat`, `SentenceBuffer` ja/en/ne, bounded queue/audio
+  pipeline, ordered playback, timing events). **266 tests passing**. Typed
+  replies can be text-only (default) or text + spoken voice via the composer
+  toggle (D-024). Live Groq streaming smoke passed 2026-12-17/18 (9 deltas,
+  first token ~1.8 s); wake measurements 2026-12-18 recorded in D-028 /
+  `docs/TESTING.md`. Human microphone / wake room-noise / speakers-vs-headphones
+  check still recommended. **Stage 6 (SQLite memory/history) is next.**
   History/Memory/Activity pages still use in-memory sample data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
@@ -117,17 +121,22 @@ branch) when safe. Git identity is configured globally on this machine.
 
 ## Current next step
 
-**Stage 5 — Wake word** (see `docs/TASKS.md` and `docs/HANDOFF.md`):
-compare and select a lightweight local wake-word engine (D-006), mic active
-indicator + mute/disable controls, separate wake detection from normal STT,
-false-activation/CPU measurements and a push-to-talk fallback. Stage 4
-(streaming pipeline) is complete and tested. A human hardware check (real
-microphone voice loop; barge-in on laptop speakers vs headphones) is still
-worth doing and recording in `docs/TESTING.md` when the user is at the laptop.
-Keep the “You are Personal AI…” identity line in the system prompt (D-022).
+**Stage 6 — Memory** (see `docs/TASKS.md` and `docs/HANDOFF.md`): SQLite
+conversation/history + personal memory CRUD, search/rename/delete, memory
+toggle, wire History/Memory pages to real storage, tests and docs. Stage 5
+(wake word) is complete and tested; its engine sits behind the PySide6-free
+`app/voice/wake_word.py` interface (D-028). A human hardware check (real
+microphone voice loop, wake false activations on room noise, barge-in on laptop
+speakers vs headphones) is still worth doing and recording in
+`docs/TESTING.md` when the user is at the laptop. Keep the “You are Personal
+AI…” identity line in the system prompt (D-022). Never log/commit `.env` or
+secrets; never modify the prototype folders.
 
-Stage 3 details, file map and gotchas are in `docs/HANDOFF.md`; do not re-port
-the voice engine — it exists and is tested.
+Stage 5 wake-word gotchas: openWakeWord requires int16-PCM-range frames (keep
+`_to_int16` scaling), models download once on first Voice session, and wake
+wait audio must never reach VAD/STT/provider. Stage 3/5 details, file map and
+gotchas are in `docs/HANDOFF.md`; do not re-port the voice engine — it exists
+and is tested.
 
 ## Known gotchas
 

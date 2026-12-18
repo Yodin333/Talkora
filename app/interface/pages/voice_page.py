@@ -11,6 +11,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..components.status_pill import StatusPill
+from ..components.toggle_switch import ToggleSwitch
 from ..components.waveform import VOICE_STATES, Waveform
 from ..icons import apply_button_icon
 from ..themes.manager import ThemeManager
@@ -27,18 +29,48 @@ from ..themes.manager import ThemeManager
 _STOP_ENABLED_STATES = ("thinking", "generating_speech", "speaking")
 _RETRY_VISIBLE_STATES = ("error", "offline")
 
+_DEFAULT_WAKE_PHRASES: tuple[tuple[str, str], ...] = (
+    ("hey_jarvis", "Hey Jarvis"),
+    ("alexa", "Alexa"),
+    ("hey_mycroft", "Hey Mycroft"),
+    ("hey_rhasspy", "Hey Rhasspy"),
+)
+
 
 class VoicePage(QWidget):
     chat_requested = Signal()
     stop_requested = Signal()
     restart_requested = Signal()
     mute_changed = Signal(bool)
+    wake_enabled_changed = Signal(bool)
+    wake_phrase_changed = Signal(str)
+    push_to_talk_requested = Signal()
 
-    def __init__(self, theme: ThemeManager, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        theme: ThemeManager,
+        parent: QWidget | None = None,
+        *,
+        wake_phrases: tuple[tuple[str, str], ...] | list[tuple[str, str]] | None = None,
+        wake_enabled: bool = True,
+        wake_phrase: str = "hey_jarvis",
+    ) -> None:
         super().__init__(parent)
         self._theme = theme
         self._state = "idle"
         self._muted = False
+        self._wake_phrases = tuple(wake_phrases) if wake_phrases else _DEFAULT_WAKE_PHRASES
+        self._wake_enabled = bool(wake_enabled)
+        self._wake_phrase_key = str(wake_phrase)
+        self._wake_label = next(
+            (label for key, label in self._wake_phrases if key == self._wake_phrase_key),
+            self._wake_phrase_key,
+        )
+        self._wake_available = True
+        self._wake_detail = ""
+        self._mic_active = False
+        self._mic_muted = False
+        self._last_detected_wake: tuple[str, float] = ("", 0.0)
 
         self._build_ui()
         self.set_state("idle")
@@ -57,9 +89,14 @@ class VoicePage(QWidget):
         # Info chips row
         chips = QHBoxLayout()
         chips.setSpacing(8)
+        self._mic_pill = StatusPill(self._theme, "Microphone off", "neutral", self)
+        self._mic_pill.setAccessibleName("Microphone status")
+        chips.addWidget(self._mic_pill)
         self._chip_input = self._make_chip("Input · Auto-detect (日本語 / English / नेपाली)", "neutral")
         self._chip_output = self._make_chip("Output · 日本語 (default)", "accent")
         self._chip_voice = self._make_chip("Voice · Kokoro jf_alpha · 1.0×", "neutral")
+        self._wake_chip = self._make_chip("Wake word: " + self._wake_label, "neutral")
+        chips.addWidget(self._wake_chip)
         chips.addWidget(self._chip_input)
         chips.addWidget(self._chip_output)
         chips.addWidget(self._chip_voice)
@@ -120,6 +157,46 @@ class VoicePage(QWidget):
         meta_row.addStretch(1)
         stage_layout.addSpacing(2)
         stage_layout.addLayout(meta_row)
+
+        wake_row = QHBoxLayout()
+        wake_row.setSpacing(8)
+        wake_row.addStretch(1)
+        wake_caption = QLabel("Wake word", stage)
+        wake_caption.setObjectName("Caption")
+        wake_row.addWidget(wake_caption)
+        self._wake_toggle = ToggleSwitch(self._theme, self._wake_enabled, stage)
+        self._wake_toggle.setAccessibleName("Wake word enabled")
+        self._wake_toggle.setToolTip(
+            "Listen only for the selected phrase; turn off to keep the microphone "
+            "closed until Push to talk"
+        )
+        self._wake_toggle.toggled.connect(self._on_wake_toggled)
+        wake_row.addWidget(self._wake_toggle)
+        self._wake_combo = QComboBox(stage)
+        for key, label in self._wake_phrases:
+            self._wake_combo.addItem(label, key)
+        self._wake_combo.blockSignals(True)
+        self._wake_combo.setCurrentIndex(
+            max(0, self._wake_combo.findData(self._wake_phrase_key))
+        )
+        self._wake_combo.blockSignals(False)
+        self._wake_combo.setMaximumWidth(170)
+        self._wake_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wake_combo.setToolTip("Built-in local wake phrases")
+        self._wake_combo.currentIndexChanged.connect(self._on_wake_phrase_changed)
+        wake_row.addWidget(self._wake_combo)
+        self._ptt_btn = QPushButton("Push to talk", stage)
+        self._ptt_btn.setProperty("variant", "secondary")
+        self._ptt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ptt_btn.setToolTip(
+            "Open the microphone and listen for one utterance without the wake phrase"
+        )
+        self._ptt_btn.setIconSize(QSize(16, 16))
+        self._ptt_btn.clicked.connect(self.push_to_talk_requested)
+        apply_button_icon(self._ptt_btn, "mic", "secondary", self._theme, 16)
+        wake_row.addWidget(self._ptt_btn)
+        wake_row.addStretch(1)
+        stage_layout.addLayout(wake_row)
 
         controls = QHBoxLayout()
         controls.setSpacing(8)
@@ -195,13 +272,125 @@ class VoicePage(QWidget):
     def is_muted(self) -> bool:
         return self._muted
 
+    def is_mic_active(self) -> bool:
+        return self._mic_active
+
+    def mic_status_text(self) -> str:
+        return self._mic_pill.text()
+
+    def mic_pill(self) -> StatusPill:
+        return self._mic_pill
+
+    def is_wake_enabled(self) -> bool:
+        return self._wake_enabled
+
+    def wake_phrase_key(self) -> str:
+        return self._wake_phrase_key
+
+    def wake_toggle(self) -> ToggleSwitch:
+        return self._wake_toggle
+
+    def wake_selector(self) -> QComboBox:
+        return self._wake_combo
+
+    def push_to_talk_button(self) -> QPushButton:
+        return self._ptt_btn
+
+    def last_detected_wake(self) -> tuple[str, float]:
+        return self._last_detected_wake
+
     def is_waveform_animating(self) -> bool:
         return self._waveform.is_animating()
 
     def waveform(self) -> Waveform:
         return self._waveform
 
+    # ------------------------------------------------------- engine statuses
+    def set_mic_status(self, active: bool, muted: bool = False, detail: str = "") -> None:
+        """Render the engine's live microphone indicator."""
+        self._mic_active = bool(active)
+        self._mic_muted = bool(muted)
+        if self._mic_muted:
+            text, tone = "Microphone muted", "warning"
+        elif self._mic_active:
+            text, tone = "Microphone active", "info"
+        else:
+            text, tone = "Microphone off", "neutral"
+        self._mic_pill.set_status(text, tone)
+        self._mic_pill.setToolTip(detail or text)
+        self._mic_pill.setAccessibleName(text)
+
+    def set_wake_state(
+        self,
+        enabled: bool,
+        phrase_key: str,
+        label: str = "",
+        available: bool = True,
+        detail: str = "",
+    ) -> None:
+        """Sync the wake toggle, selected phrase and status chip."""
+        self._wake_enabled = bool(enabled)
+        if self._wake_toggle.isChecked() != self._wake_enabled:
+            self._wake_toggle.set_checked_silently(self._wake_enabled)
+        key = str(phrase_key or self._wake_phrase_key)
+        index = self._wake_combo.findData(key)
+        if index >= 0:
+            if self._wake_combo.currentIndex() != index:
+                self._wake_combo.blockSignals(True)
+                self._wake_combo.setCurrentIndex(index)
+                self._wake_combo.blockSignals(False)
+            self._wake_phrase_key = key
+            if not label:
+                label = self._wake_combo.itemText(index)
+        if label:
+            self._wake_label = label
+        self._wake_available = bool(available)
+        self._wake_detail = detail
+        self._update_wake_texts()
+
+    def on_wake_detected(self, phrase: str, score: float = 0.0) -> None:
+        self._last_detected_wake = (str(phrase), float(score))
+        self._mic_pill.setToolTip(
+            f"Wake phrase detected: {phrase}" if phrase else "Microphone status"
+        )
+
+    def _update_wake_texts(self) -> None:
+        if not self._wake_enabled:
+            chip = "Wake word: Off"
+        elif not self._wake_available:
+            chip = f"Wake word: {self._wake_label} (unavailable)"
+        else:
+            chip = f"Wake word: {self._wake_label}"
+        self._wake_chip.setText(chip)
+        self._wake_toggle.setToolTip(
+            f"Listening for \"{self._wake_label}\"; turn off to keep the microphone "
+            "closed until Push to talk"
+            if self._wake_enabled
+            else "Wake word is off; the microphone stays closed until Push to talk"
+        )
+        if self._wake_detail:
+            self._wake_chip.setToolTip(self._wake_detail)
+        else:
+            self._wake_chip.setToolTip(
+                "Local wake-word detection only; audio is never uploaded"
+            )
+        self._ptt_btn.setEnabled(True)
+
     # -------------------------------------------------------------- internals
+    def _on_wake_toggled(self, checked: bool) -> None:
+        self._wake_enabled = bool(checked)
+        self._update_wake_texts()
+        self.wake_enabled_changed.emit(bool(checked))
+
+    def _on_wake_phrase_changed(self, index: int) -> None:
+        key = self._wake_combo.itemData(index)
+        if not key:
+            return
+        self._wake_phrase_key = str(key)
+        self._wake_label = self._wake_combo.itemText(index)
+        self._update_wake_texts()
+        self.wake_phrase_changed.emit(str(key))
+
     def _toggle_mute(self) -> None:
         self._mute_btn.toggle()
 
@@ -216,6 +405,7 @@ class VoicePage(QWidget):
         # Re-apply state-colored icons after the palette changed.
         self._mute_btn.setIconSize(QSize(16, 16))
         apply_button_icon(self._mute_btn, "mic", "accent" if self._muted else "secondary", self._theme, 16)
+        apply_button_icon(self._ptt_btn, "mic", "secondary", self._theme, 16)
         apply_button_icon(self._stop_btn, "stop", "error", self._theme, 14)
         apply_button_icon(self._retry_btn, "retry", "on_accent", self._theme, 15)
         apply_button_icon(self._chat_btn, "chat", "secondary", self._theme, 16)

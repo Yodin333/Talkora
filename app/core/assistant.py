@@ -53,17 +53,21 @@ from app.ai.streaming import SentenceBuffer
 from app.voice.errors import TTSCancelled, VoiceError
 from app.voice.microphone import CHUNK_SIZE
 from app.voice.vad import DetectionSignal, SpeechDetector, VadConfig
+from app.voice.wake_word import DEFAULT_WAKE_PHRASE, get_wake_phrase
 
 from .events import (
     AssistantEvent,
     AssistantState,
     ErrorOccurred,
+    MicStatusChanged,
     ReplyDelta,
     ReplyFinished,
     ReplyStarted,
     StateChanged,
     TimingEvent,
     UserUtterance,
+    WakeStateChanged,
+    WakeWordDetected,
 )
 from .timing import sample_process_ram_mb
 
@@ -83,6 +87,9 @@ _CMD_STOP_RESPONSE = "stop_response"
 _CMD_SET_MUTED = "set_muted"
 _CMD_WARMUP_TTS = "warmup_tts"
 _CMD_PREEMPT_SPEECH = "preempt_speech"
+_CMD_SET_WAKE_ENABLED = "set_wake_enabled"
+_CMD_SET_WAKE_PHRASE = "set_wake_phrase"
+_CMD_PUSH_TO_TALK = "push_to_talk"
 _CMD_SHUTDOWN = "shutdown"
 
 _SILENCE = np.zeros(CHUNK_SIZE, dtype=np.float32)
@@ -139,6 +146,11 @@ class Assistant:
         interrupted_display_s: float = 0.5,
         poll_interval_s: float = 0.05,
         command_queue_size: int = 64,
+        wake: Any = None,
+        wake_enabled: bool = True,
+        wake_phrase: str = DEFAULT_WAKE_PHRASE,
+        push_to_talk_timeout_s: float = 8.0,
+        wake_capture_timeout_s: float = 8.0,
     ) -> None:
         self._audio = audio
         self._vad = vad
@@ -188,6 +200,20 @@ class Assistant:
         # Streaming turn state.
         self._turn_ids = itertools.count(1)
         self._last_capture_s: float | None = None
+        # Stage 5 wake-word / push-to-talk state (worker + command queue).
+        self._wake = wake
+        self._wake_mode = wake is not None
+        self._wake_enabled = bool(wake_enabled) if wake is not None else False
+        self._wake_phrase = (
+            get_wake_phrase(wake_phrase).key if wake is not None else DEFAULT_WAKE_PHRASE
+        )
+        self._wake_available = True
+        self._wake_failure = ""
+        self._wake_reload = False
+        self._ptt_requested = False
+        self._ptt_timeout_s = max(0.05, float(push_to_talk_timeout_s))
+        self._wake_capture_timeout_s = max(0.05, float(wake_capture_timeout_s))
+        self._mic_status: tuple[bool, bool, str] | None = None
 
     # ------------------------------------------------------------- public API
     def add_listener(self, listener: Callable[[AssistantEvent], None]) -> None:
@@ -309,6 +335,21 @@ class Assistant:
         self._ensure_worker()
         self._submit((_CMD_SET_MUTED, bool(muted)))
 
+    def set_wake_word_enabled(self, enabled: bool) -> None:
+        """Enable/disable local wake-word listening at runtime (Stage 5)."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_WAKE_ENABLED, bool(enabled)))
+
+    def set_wake_phrase(self, phrase_key: str) -> None:
+        """Select one of the built-in wake phrases (keyed catalog entry)."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_WAKE_PHRASE, str(phrase_key)))
+
+    def push_to_talk(self) -> None:
+        """Manually activate microphone capture without the wake phrase."""
+        self._ensure_worker()
+        self._submit((_CMD_PUSH_TO_TALK,))
+
     def shutdown(self, timeout: float = 6.0) -> None:
         """Stop the worker, cancel work, close audio and terminate the TTS worker.
 
@@ -344,6 +385,12 @@ class Assistant:
             self._audio.close()
         except Exception:
             logger.debug("Audio close failed", exc_info=True)
+        wake = self._wake
+        if wake is not None:
+            try:
+                wake.close()
+            except Exception:
+                logger.debug("Wake word engine close failed", exc_info=True)
 
     @property
     def state(self) -> AssistantState:
@@ -449,6 +496,29 @@ class Assistant:
                 pass
         elif kind == _CMD_SET_MUTED:
             self._muted = bool(command[1])
+        elif kind == _CMD_SET_WAKE_ENABLED:
+            if self._wake_mode:
+                enabled = bool(command[1])
+                if enabled != self._wake_enabled:
+                    self._wake_enabled = enabled
+                    if enabled:
+                        self._wake_available = True
+                        self._wake_failure = ""
+                        self._wake_reload = True
+                    self._emit_wake_state()
+        elif kind == _CMD_SET_WAKE_PHRASE:
+            if self._wake_mode:
+                phrase = get_wake_phrase(str(command[1]))
+                if phrase.key != self._wake_phrase:
+                    self._wake_phrase = phrase.key
+                    try:
+                        self._wake.set_phrase(phrase.key)
+                    except Exception:
+                        logger.debug("Wake phrase selection failed", exc_info=True)
+                    self._wake_reload = True
+                    self._emit_wake_state()
+        elif kind == _CMD_PUSH_TO_TALK:
+            self._ptt_requested = True
         elif kind == _CMD_PREEMPT_SPEECH:
             self._handle_preempt_speech()
 
@@ -560,6 +630,46 @@ class Assistant:
         if cancel is None:
             self._release_preempt_waiters()
 
+    def _wake_label(self) -> str:
+        return get_wake_phrase(self._wake_phrase).label
+
+    def _emit_wake_state(self, detail: str = "") -> None:
+        if not self._wake_mode:
+            return
+        self._emit(
+            WakeStateChanged(
+                enabled=self._wake_enabled,
+                phrase=self._wake_phrase,
+                label=self._wake_label(),
+                available=self._wake_available,
+                detail=detail or self._wake_failure,
+            )
+        )
+
+    def _emit_mic_status(
+        self,
+        active: bool | None = None,
+        detail: str = "",
+        *,
+        force: bool = False,
+    ) -> None:
+        if active is None:
+            try:
+                active = bool(self._audio.input_active())
+            except Exception:
+                active = False
+        status = (bool(active), bool(self._muted), detail)
+        if not force and status == self._mic_status:
+            return
+        self._mic_status = status
+        self._emit(
+            MicStatusChanged(
+                active=bool(active),
+                muted=bool(self._muted),
+                detail=detail,
+            )
+        )
+
     # ------------------------------------------------------------------ warmup
     def _start_warmup(self) -> None:
         with self._thread_lock:
@@ -581,6 +691,13 @@ class Assistant:
             self._stt.ensure_loaded()
             if self._shutdown_event.is_set():
                 return
+            if self._wake_mode and self._wake_enabled:
+                try:
+                    self._wake.ensure_ready()
+                except Exception as exc:
+                    logger.warning("Wake word warmup failed: %s", exc)
+                if self._shutdown_event.is_set():
+                    return
             self._start_tts_worker()
         except Exception as exc:
             logger.warning("Model warmup failed: %s", exc)
@@ -1003,6 +1120,7 @@ class Assistant:
                         if current_audio is not None and allow_barge_in:
                             if self._muted:
                                 self._close_mic_for_mute()
+                                self._emit_mic_status(False, "Microphone muted")
                             else:
                                 if not self._audio.input_active():
                                     try:
@@ -1013,6 +1131,7 @@ class Assistant:
                                         )
                                         status = "error"
                                         break
+                                    self._emit_mic_status(True, "Listening")
                                 chunk = self._audio.read_chunk(timeout=self._sleep_s)
                                 if chunk is not None and detector is not None:
                                     probability = self._vad.probability(chunk)
@@ -1125,12 +1244,18 @@ class Assistant:
         token.set()
         self._session_token = token
         self._detector = SpeechDetector(self._vad_config)
+        self._mic_status = None
+        if self._wake_mode:
+            self._emit_wake_state()
         try:
             if not self._provider.is_configured():
                 self._hold_error_until_restart(self._provider.missing_configuration_message(), token)
                 return
             self._start_warmup()
-            self._session_loop(token)
+            if self._wake_mode:
+                self._run_wake_session(token)
+            else:
+                self._session_loop(token)
         finally:
             try:
                 self._audio.stop_playback()
@@ -1140,13 +1265,21 @@ class Assistant:
                 self._audio.close_input()
             except Exception:
                 pass
+            if self._wake is not None:
+                try:
+                    self._wake.reset()
+                except Exception:
+                    pass
             self._detector = None
             self._session_token = None
+            self._ptt_requested = False
             if self._pending_restart:
                 self._pending_restart = False
                 self._pending_start = True
             if not self._shutdown and not self._pending_start:
                 self._set_state(AssistantState.IDLE)
+            if not self._shutdown:
+                self._emit_mic_status(False, "Microphone off", force=True)
 
     def _session_loop(self, token: threading.Event) -> None:
         detector = self._detector
@@ -1162,6 +1295,7 @@ class Assistant:
                     self._close_mic_for_mute()
                     muted_applied = True
                     self._set_state(AssistantState.LISTENING, "Microphone muted")
+                    self._emit_mic_status(False, "Microphone muted")
                 self._wait(self._sleep_s, token)
                 continue
             muted_applied = False
@@ -1172,6 +1306,7 @@ class Assistant:
                     self._hold_error_until_restart(str(exc), token)
                     return
                 self._set_state(AssistantState.LISTENING)
+                self._emit_mic_status(True, "Listening")
             elif self._state not in (AssistantState.LISTENING, AssistantState.SPEECH_DETECTED):
                 self._set_state(AssistantState.LISTENING)
 
@@ -1218,6 +1353,291 @@ class Assistant:
                     return
                 self._flush_after_turn()
                 self._set_state(AssistantState.LISTENING, "Microphone muted" if self._muted else "")
+
+    # ------------------------------------------------------- wake-word session
+    def _flush_mic_and_detector(self) -> None:
+        try:
+            if self._audio.input_active():
+                self._audio.flush_input()
+        except Exception:
+            pass
+        detector = self._detector
+        if detector is not None:
+            detector.reset()
+        self._vad.reset()
+
+    def _consume_ptt(self) -> bool:
+        if not self._ptt_requested:
+            return False
+        self._ptt_requested = False
+        return True
+
+    def _wake_failed(self, message: str) -> None:
+        self._wake_available = False
+        self._wake_failure = message
+        self._emit(ErrorOccurred(message, True))
+        self._emit_wake_state(message)
+
+    def _run_wake_session(self, token: threading.Event) -> None:
+        """Session loop with local wake-word detection + push-to-talk fallback.
+
+        * Wake listening feeds microphone chunks only to the wake engine, never
+          to VAD/STT. After a wake detection the normal VAD capture path runs
+          for one utterance (plus any barge-in follow-ups).
+        * With wake word disabled, unavailable or muted the mic is closed and
+          the session waits for Push to talk; enabling wake opens it again.
+        """
+        wake = self._wake
+        assert wake is not None
+        self._ptt_requested = False
+        self._wake_available = True
+        self._wake_failure = ""
+        self._wake_reload = False
+        try:
+            wake.set_phrase(self._wake_phrase)
+        except Exception:
+            logger.debug("Wake phrase selection failed", exc_info=True)
+        self._emit_wake_state()
+
+        while self._session_alive(token):
+            self._pump_commands()
+            if not self._session_alive(token):
+                return
+
+            if self._muted:
+                self._close_mic_for_mute()
+                self._emit_mic_status(False, "Microphone muted")
+                self._set_state(AssistantState.IDLE, "Microphone muted")
+                self._wait(self._sleep_s, token)
+                continue
+
+            if not self._wake_enabled:
+                self._close_mic_for_mute()
+                self._emit_mic_status(False, "Microphone off")
+                if self._state is not AssistantState.IDLE or not self._state_detail:
+                    self._set_state(
+                        AssistantState.IDLE,
+                        "Wake word is off. Use Push to talk to speak.",
+                    )
+                self._wait(self._sleep_s, token)
+                if self._consume_ptt():
+                    self._run_manual_capture(token)
+                continue
+
+            if not self._wake_available:
+                self._close_mic_for_mute()
+                self._emit_mic_status(False, "Microphone off")
+                if self._state is not AssistantState.IDLE or not self._state_detail:
+                    self._set_state(
+                        AssistantState.IDLE,
+                        self._wake_failure
+                        or "Wake word unavailable. Use Push to talk to speak.",
+                    )
+                self._wait(self._sleep_s, token)
+                if self._consume_ptt():
+                    self._run_manual_capture(token)
+                continue
+
+            if self._wake_reload or not wake.is_ready:
+                try:
+                    wake.set_phrase(self._wake_phrase)
+                    wake.ensure_ready()
+                except VoiceError as exc:
+                    self._wake_failed(
+                        str(exc) or "Wake word unavailable. Use Push to talk instead."
+                    )
+                    continue
+                except Exception:
+                    logger.exception("Unexpected wake word load error")
+                    self._wake_failed(
+                        "Wake word unavailable. Use Push to talk instead."
+                    )
+                    continue
+                self._wake_reload = False
+                self._wake_failure = ""
+                self._wake_available = True
+                self._emit_wake_state()
+
+            try:
+                self._ensure_mic_open()
+            except VoiceError as exc:
+                self._hold_error_until_restart(str(exc), token)
+                return
+
+            if self._consume_ptt():
+                self._run_manual_capture(token)
+                continue
+
+            self._flush_mic_and_detector()
+            try:
+                wake.reset()
+            except Exception:
+                pass
+            detail = f'Say "{self._wake_label()}" or press Push to talk.'
+            self._set_state(AssistantState.AWAITING_WAKE, detail)
+            self._emit_mic_status(True, f"Listening for {self._wake_label()}")
+
+            outcome, payload = self._await_wake(token)
+            if outcome == "session_end":
+                return
+            if outcome == "detected":
+                self._emit(
+                    WakeWordDetected(payload.phrase, float(payload.score))
+                )
+                try:
+                    wake.reset()
+                except Exception:
+                    pass
+                self._flush_mic_and_detector()
+                self._emit_mic_status(True, "Listening")
+                self._run_direct_listen(token, mode="wake")
+                continue
+            if outcome == "ptt":
+                self._run_manual_capture(token)
+                continue
+            if outcome == "unavailable":
+                self._wake_failed(
+                    self._wake_failure
+                    or "Wake word detection failed. Use Push to talk instead."
+                )
+                continue
+            # muted / disabled / reload / microphone closed -> loop state again
+
+    def _await_wake(self, token: threading.Event) -> tuple[str, Any]:
+        """Wait for the wake phrase; returns (reason, optional detection)."""
+        wake = self._wake
+        while True:
+            self._pump_commands()
+            if not self._session_alive(token):
+                return "session_end", None
+            if self._muted:
+                return "muted", None
+            if not self._wake_enabled:
+                return "disabled", None
+            if self._wake_reload:
+                return "reload", None
+            if self._ptt_requested:
+                self._ptt_requested = False
+                return "ptt", None
+            if not self._audio.input_active():
+                return "mic_closed", None
+            chunk = self._audio.read_chunk(timeout=self._sleep_s)
+            if chunk is None:
+                continue
+            try:
+                detection = wake.process(chunk)
+            except VoiceError as exc:
+                self._wake_failure = str(exc) or (
+                    "Wake word detection failed. Use Push to talk instead."
+                )
+                return "unavailable", None
+            except Exception:
+                logger.exception("Unexpected wake word error")
+                self._wake_failure = (
+                    "Wake word detection failed. Use Push to talk instead."
+                )
+                return "unavailable", None
+            if detection is not None:
+                return "detected", detection
+
+    def _run_manual_capture(self, token: threading.Event) -> None:
+        """Push-to-talk: open the microphone and capture one utterance."""
+        try:
+            self._ensure_mic_open()
+        except VoiceError as exc:
+            self._hold_error_until_restart(str(exc), token)
+            return
+        self._flush_mic_and_detector()
+        self._emit_mic_status(True, "Push-to-talk listening")
+        self._run_direct_listen(token, mode="ptt")
+
+    def _run_direct_listen(self, token: threading.Event, *, mode: str = "wake") -> None:
+        """Normal VAD/STT listening after wake detection or Push to talk."""
+        detail = "Push-to-talk: speak now." if mode == "ptt" else ""
+        self._set_state(AssistantState.LISTENING, detail)
+        timeout_s = self._ptt_timeout_s if mode == "ptt" else self._wake_capture_timeout_s
+        deadline = time.monotonic() + timeout_s
+        speech_started_at: float | None = None
+        while self._session_alive(token):
+            self._pump_commands()
+            if not self._session_alive(token):
+                return
+            if self._muted:
+                self._close_mic_for_mute()
+                self._emit_mic_status(False, "Microphone muted")
+                return
+            if mode == "wake" and not self._wake_enabled:
+                # Turning the wake word off always closes the microphone.
+                self._close_mic_for_mute()
+                self._emit_mic_status(False, "Wake word off")
+                self._set_state(
+                    AssistantState.IDLE,
+                    "Wake word is off. Use Push to talk to speak.",
+                )
+                return
+            if deadline is not None and speech_started_at is None and time.monotonic() >= deadline:
+                if mode == "ptt":
+                    self._close_mic_for_mute()
+                    self._emit_mic_status(False, "Push to talk timed out")
+                    self._set_state(
+                        AssistantState.IDLE,
+                        "Push to talk timed out. Press Push to talk to try again.",
+                    )
+                else:
+                    self._set_state(AssistantState.LISTENING)
+                return
+            if not self._audio.input_active():
+                try:
+                    self._ensure_mic_open()
+                except VoiceError as exc:
+                    self._hold_error_until_restart(str(exc), token)
+                    return
+                self._emit_mic_status(
+                    True, "Push-to-talk listening" if mode == "ptt" else "Listening"
+                )
+            chunk = self._audio.read_chunk(timeout=self._sleep_s)
+            if chunk is None:
+                continue
+            probability = self._vad.probability(chunk)
+            detector = self._detector
+            signal = detector.feed(probability, chunk) if detector is not None else None
+            if signal is DetectionSignal.SPEECH_STARTED:
+                speech_started_at = time.monotonic()
+                self._set_state(AssistantState.SPEECH_DETECTED)
+            elif signal is DetectionSignal.SPEECH_TOO_SHORT:
+                speech_started_at = None
+                self._vad.reset()
+                self._set_state(AssistantState.LISTENING, detail)
+                deadline = time.monotonic() + (
+                    self._ptt_timeout_s if mode == "ptt" else self._wake_capture_timeout_s
+                )
+            elif signal is DetectionSignal.SPEECH_ENDED:
+                capture_s = (
+                    time.monotonic() - speech_started_at
+                    if speech_started_at is not None
+                    else None
+                )
+                speech_started_at = None
+                audio, _duration = detector.take_utterance() if detector is not None else (
+                    np.zeros(0, dtype=np.float32),
+                    0.0,
+                )
+                self._vad.reset()
+                follow_up: np.ndarray | None = audio
+                next_capture_s = capture_s
+                while follow_up is not None:
+                    self._pump_commands()
+                    if not self._session_alive(token) or self._muted:
+                        break
+                    self._last_capture_s = None
+                    follow_up = self._process_voice_utterance(
+                        follow_up, token, next_capture_s
+                    )
+                    next_capture_s = self._last_capture_s
+                if not self._session_alive(token):
+                    return
+                self._flush_after_turn()
+                return
 
     def _flush_after_turn(self) -> None:
         try:

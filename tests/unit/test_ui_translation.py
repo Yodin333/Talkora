@@ -564,6 +564,10 @@ def test_copy_feedback_and_theme_switch_updates_icons(make_stack):
     assert page._copy_btn.text() == "Copied"
     assert page._copy_btn.property("_icon_name") == "check"
 
+    # Theme re-polish on slow/offscreen machines can take longer than the
+    # 1.2 s copied-feedback reset; stop the timer so this test checks icon
+    # refresh during copy feedback, not machine speed.
+    page._copy_timer.stop()
     stack.window.top_bar().theme_button().click()
     stack.qt_app.processEvents()
     assert stack.theme.mode == "light"

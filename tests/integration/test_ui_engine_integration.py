@@ -61,6 +61,8 @@ class Stack:
         stt_texts=None,
         translate: bool = False,
         installed_pairs=(("en", "ja"), ("ja", "en")),
+        wake=None,
+        wake_enabled: bool = True,
     ) -> None:
         self.mic = FakeMic()
         self.playback = FakePlayback()
@@ -69,6 +71,7 @@ class Stack:
         self.stt = FakeSTT(stt_texts)
         self.tts = FakeTTS(tmp_path)
         self.provider = FakeProvider(replies=replies)
+        self.wake = wake
         self.history: list[dict] = []
         self.assistant = Assistant(
             audio=self.audio,
@@ -81,6 +84,10 @@ class Stack:
             error_display_s=0.15,
             interrupted_display_s=0.08,
             poll_interval_s=0.01,
+            wake=wake,
+            wake_enabled=wake_enabled,
+            push_to_talk_timeout_s=0.5,
+            wake_capture_timeout_s=0.5,
         )
         self.translator = None
         self.translation = None
@@ -330,6 +337,54 @@ def test_voice_turn_end_to_end_through_ui(make_stack):
     window.show_page("chat", animate=False)
     assert stack.pump_until(lambda: voice.state == "idle" and not stack.mic.active)
     assert chat._entries[1][0].content == "やあ、元気だよ。"
+
+
+def test_wake_word_end_to_end_through_ui(make_stack):
+    from tests.unit.test_assistant_wake import WAKE_PHRASE_CHUNK, FakeWake
+
+    wake = FakeWake()
+    stack = make_stack(
+        replies=["はい、聞こえています。"],
+        stt_texts=["こんにちは"],
+        wake=wake,
+    )
+    window = stack.window
+    voice = window.voice_page()
+
+    window.show_page("voice", animate=False)
+    assert stack.pump_until(lambda: voice.state == "awaiting_wake" and stack.mic.active)
+    assert voice.is_wake_enabled()
+    assert "Hey Jarvis" in voice._wake_chip.text()
+    assert stack.pump_until(lambda: voice.mic_status_text() == "Microphone active")
+
+    # Non-wake audio is only scored by the local engine: no STT/VAD capture.
+    stack.mic.push(SILENCE)
+    assert stack.pump_until(lambda: stack.wake.process_calls >= 1)
+    assert voice.state == "awaiting_wake"
+    assert stack.stt.calls == []
+
+    # The wake phrase opens normal capture, and the turn returns to waiting.
+    stack.mic.push(WAKE_PHRASE_CHUNK)
+    assert stack.pump_until(lambda: voice.state == "listening")
+    assert stack.pump_until(lambda: voice.last_detected_wake()[0] == "Hey Jarvis")
+    stack.push_utterance()
+    assert stack.pump_until(
+        lambda: voice.state == "speaking" and stack.playback.playing
+    )
+    stack.playback.finish()
+    assert stack.pump_until(lambda: voice.state == "awaiting_wake")
+    assert voice.mic_status_text() == "Microphone active"
+    assert len(stack.stt.calls) == 1
+
+    # Turning wake off through the page closes the microphone.
+    voice.wake_toggle().click()
+    assert stack.pump_until(lambda: voice.state == "idle" and not stack.mic.active)
+    assert "Wake word is off" in voice._description.text()
+
+    # Push to talk is the fallback and opens the mic for one manual capture.
+    voice.push_to_talk_button().click()
+    assert stack.pump_until(lambda: voice.state == "listening" and stack.mic.active)
+    assert "Push-to-talk" in voice._description.text()
 
 
 def test_voice_barge_in_and_stop_end_to_end_through_ui(make_stack):

@@ -13,6 +13,7 @@ from typing import Union
 
 class AssistantState(str, Enum):
     IDLE = "idle"
+    AWAITING_WAKE = "awaiting_wake"
     LISTENING = "listening"
     SPEECH_DETECTED = "speech_detected"
     TRANSCRIBING = "transcribing"
@@ -87,6 +88,34 @@ class TimingEvent:
     cancelled: bool = False
 
 
+@dataclass(frozen=True)
+class WakeWordDetected:
+    """The local wake-word engine recognized the configured phrase."""
+
+    phrase: str
+    score: float = 0.0
+
+
+@dataclass(frozen=True)
+class WakeStateChanged:
+    """Wake-word feature state for the UI (Stage 5)."""
+
+    enabled: bool
+    phrase: str  # phrase key, e.g. "hey_jarvis"
+    label: str = ""  # human-readable label, e.g. "Hey Jarvis"
+    available: bool = True
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class MicStatusChanged:
+    """Live microphone hardware indicator (active/muted) for the UI."""
+
+    active: bool
+    muted: bool = False
+    detail: str = ""
+
+
 AssistantEvent = Union[
     StateChanged,
     UserUtterance,
@@ -95,4 +124,7 @@ AssistantEvent = Union[
     ReplyFinished,
     ErrorOccurred,
     TimingEvent,
+    WakeWordDetected,
+    WakeStateChanged,
+    MicStatusChanged,
 ]

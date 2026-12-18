@@ -92,3 +92,14 @@ and completes a real Japanese Kokoro synthesis, and Faster-Whisper/Silero work.
   `GROQ_API_KEY` was copied into the git-ignored project `.env` for live
   testing (see `DECISIONS.md` D-023 and `HANDOFF.md`). The prototype folders
   remain untouched.
+- **Later note (2026-12-17, Stage 3.5):** `argostranslate==1.11.0` and its
+  transitive packages were added to the project venv for offline `en↔ja`
+  translation; `requirements.txt` and `requirements.lock.txt` were updated.
+- **Later note (2026-12-18, Stage 5):** `openwakeword==0.6.0` was installed
+  into the project venv for local wake-word detection; pip also added
+  `scipy==1.17.1`, `scikit-learn==1.9.1`, `narwhals==2.31.0`,
+  `threadpoolctl==3.8.0` (~45 MB; `onnxruntime==1.32.0` was already in the
+  lock). `requirements.txt` and `requirements.lock.txt` are updated. Trade-off
+  and rationale are recorded in `DECISIONS.md` D-028; model ONNX files are not
+  repository files — they download once into
+  `%LOCALAPPDATA%\PersonalAI\wakeword\models` on first use.

@@ -1,15 +1,24 @@
 # Development Status
 
 **Last updated:** 2026-12-18
-**Current stage:** Stages 0 + 1 + 2 + 3 + 3.5 + **4 (Streaming pipeline)** **implemented & verified** → next: **Stage 5 (Wake word)**
-**Pending user input:** none blocking. Human hardware check still
-recommended: speak to Voice mode with the real microphone, on headphones vs
-laptop speakers (see `TESTING.md`).
+**Current stage:** Stages 0 + 1 + 2 + 3 + 3.5 + 4 + **5 (Wake word)** **implemented & verified** → next: **Stage 6 (Memory)**
+**Pending user input:** none blocking. Human hardware checks still
+recommended: speak to Voice mode with the real microphone, try the wake word
+with real room noise, and compare barge-in on headphones vs laptop speakers
+(see `TESTING.md`).
 **Roadmap note (2026-12-18, D-027):** Stage 7 now includes custom
 instructions/reply language and selectable Kokoro voices; a new **Stage 7.5**
 adds OpenAI-compatible custom/local (user-run Ollama/LM Studio) AI providers
 with DPAPI-encrypted key management and a browsable/downloadable Argos
 translation model catalog.
+
+### Stage 5 — Wake word (complete; human mic check pending)
+- **Selected engine (D-028):** `openwakeword==0.6.0` (local ONNX, Apache-2.0, no account/paid service) behind PySide6-free `app/voice/wake_word.py` (`WakeWordEngine` protocol, `OpenWakeWordEngine`, `WakeDetection`). Catalog of built-in English phrases: **Hey Jarvis** (default), Alexa, Hey Mycroft, Hey Rhasspy; `get_wake_phrase` falls back to default. Porcupine (access key/licensing) and Vosk (higher RAM/CPU) rejected for v1; seam allows later swap.
+- **Model handling:** shared `melspectrogram.onnx`, `embedding_model.onnx` + selected phrase model (~3.6 MB total) download lazily/once into `<data_dir>/wakeword/models` (atomic `.part` + replace, 30 s timeout, size check, safe `WakeWordError`). Scoring is 100% local — wake-wait audio is never sent to STT/provider/network. 16 kHz mic chunks (float32) are scaled to int16 PCM-range and buffered to 1280-sample (80 ms) frames; threshold 0.5, 2-frame patience, 1.5 s cooldown, model reset.
+- **Orchestrator (`Assistant`):** `wake`/`wake_enabled`/`wake_phrase` constructor options + `set_wake_word_enabled`, `set_wake_phrase`, `push_to_talk`; wake wait state `AWAITING_WAKE`; chunks while waiting feed **only** the wake engine (VAD/STT run only after detection); detected phrase opens normal capture (8 s timeout) → one turn → back to wake wait. Wake off/muted/unavailable keeps mic closed; Push to talk captures one utterance; mid-capture wake-off closes mic; shutdown resets/closes engine + mic. `wake=None` keeps legacy direct-listen path for existing tests/fakes.
+- **UI:** live mic status pill (`Microphone active / muted / off` from `MicStatusChanged`) plus wake toggle, phrase selector, Push to talk button and detection feedback on Voice page; matching wake toggle/phrase + live mic status in Settings Voice/Privacy. New events `WakeWordDetected`, `WakeStateChanged`, `MicStatusChanged`; state key `awaiting_wake` added to `VOICE_STATES`; all through `EngineBridge` queued signals/commands (UI never imports wake/audio libs).
+- **Measurements (2026-12-18, `scripts/measure_wakeword.py`, this laptop CPU):** 60 s low-noise audio as app chunks → **8.9 ms/frame wall / 8.65 ms/frame CPU**, ~**10.8% of one core** at real time (realtime factor 0.111; 97% of one core when fed as fast as possible), 0 quiet-noise detections; ONNX load ~5.1–8.6 s across runs. Synthetic Kokoro TTS clips: **0 false activations on 6 negative clips (17.1 s en/ja speech; max score 0.000)**; **2/2 positive "Hey Jarvis" clips detected** (scores 0.999/0.998). Run via `scripts/measure_wakeword.py --models-dir <dir> --clips-dir <dir> --positive-clip <wav> --seconds 60`.
+- **Verification (2026-12-18):** **266 pytest passed** (+26 tests: `test_wake_word.py` 12, `test_assistant_wake.py` 11, UI smoke +2, UI↔engine integration +1) + `compileall` clean. Human microphone room-noise false-wake check and speaker echo check still pending (synthetic measurements only); no echo cancellation, headphones recommended. Also stabilized a pre-existing translation copy-feedback test race (`test_copy_feedback_and_theme_switch_updates_icons` now stops its 1.2 s timer before the slow offscreen theme re-polish) — no product change.
 
 ### Stage 4 — Streaming pipeline (complete)
 - **Groq streaming:** `GroqProvider.stream_chat()` uses `stream=True`, yields content deltas, checks `cancel_event` before/between/after chunks, closes the stream in `finally`, maps errors to typed `ProviderError` subclasses and rejects empty responses. `ChatProvider.stream_chat()` is a non-abstract generator defaulting to `complete()` for legacy fakes.
@@ -37,19 +46,22 @@ PySide6 desktop UI:
   “Text only / Text + voice” makes the engine also speak the reply with Kokoro
   after the text is final (Stop cancels speech; the microphone is never opened
   for typed replies).
-- **Voice mode page** starts a live voice session: real microphone capture →
-  Silero VAD → Faster-Whisper `base` (CPU int8, language auto-detect) → Groq →
-  Kokoro `jf_alpha` worker (24 kHz) → speaker playback, with **voice barge-in**
-  (stop playback, capture the complete new utterance) and Stop speaking /
-  Mute microphone / Try again controls. Voice utterances and replies appear in
-  the Chat timeline.
+- **Voice mode page** starts a live voice session with local wake-word waiting
+  (**Stage 5**, Hey Jarvis default / selectable built-in phrases, or Push to
+  talk fallback): real microphone capture → local openWakeWord ONNX wake engine
+  while waiting → only after detection Silero VAD → Faster-Whisper `base` (CPU
+  int8, language auto-detect) → Groq → Kokoro `jf_alpha` worker (24 kHz) →
+  speaker playback, with **voice barge-in** (stop playback, capture the complete
+  new utterance), Stop speaking / Mute microphone / Try again, live mic
+  indicator and wake enable/phrase controls. Voice utterances and replies appear
+  in the Chat timeline.
 - Without a key, Voice mode shows a clear ERROR state with “Try again” and the
   app still works (text send shows the error in a bubble).
 
 Still **mock/sample data**: Chat history, Memory, Activity pages, and the
 conversation store is in-memory (resets on exit). Persistent storage is Stage 6,
-persistent settings + mic sensitivity/device controls Stage 7, wake word
-Stage 5, streaming voice pipeline Stage 4.
+persistent settings + mic sensitivity/device controls + saved wake preference
+Stage 7, SQLite memory Stage 6, optimization Stage 8.
 
 ## What exists
 
@@ -57,29 +69,31 @@ Stage 5, streaming voice pipeline Stage 4.
 |---|---|
 | Git repository (`main`) | Stage 0+1 `e956ce8`; Stage 2 `e96bbaa`; fade fix `6aa8194`; Stage 3 `96bfbd5`; identity fix + live-test docs `1c4c4b3`; reply-mode follow-up `2eb5186`; Stage 3.5 WIP `65b18aa`; Stage 3.5 completed on top |
 | `main.py` | Launches the desktop app via `app.interface.main_window.run()` |
-| `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env`, `translation_dir` (`<data_dir>/translation`) |
-| `app/core/events.py` | `AssistantState` (10 states), `StateChanged`, `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`, `ErrorOccurred` |
-| `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice turns, `send_text/regenerate(..., speak=False)` spoken typed replies (no mic; Stop/errors handled), `warmup_tts`, `attach_translation` + `stop_speech_if_active` preemption, barge-in, errors, mute, restart/stop, warmup, shutdown |
-| `app/core/bootstrap.py` | `create_assistant()` wires real `AudioManager`, `SileroVadModel`, `SpeechToText`, `TTSManager`, `GroqProvider`, and attaches `TranslationManager(ArgosTranslator(paths.translation_dir), ...)` sharing `AudioManager` + `TTSManager` |
+| `app/core/config.py` | `AppPaths`, `default_data_dir`, `get_paths`, `load_env`, `translation_dir` (`<data_dir>/translation`), `wakeword_dir` / `wakeword_models_dir` (`<data_dir>/wakeword/models`) |
+| `app/core/events.py` | `AssistantState` (11 states incl. `awaiting_wake`), `StateChanged`, `UserUtterance`, `ReplyStarted`, `ReplyDelta`, `ReplyFinished`, `ErrorOccurred`, `TimingEvent`, `WakeWordDetected`, `WakeStateChanged`, `MicStatusChanged` |
+| `app/core/assistant.py` | `Assistant` orchestrator: worker thread + bounded command queue, text/voice streaming turns, `send_text/regenerate(..., speak=False)` spoken typed replies (no mic; Stop/errors handled), `warmup_tts`, `attach_translation` + `stop_speech_if_active` preemption, barge-in, errors, mute, restart/stop, warmup, shutdown; Stage 5 wake wait/push-to-talk (`set_wake_word_enabled`, `set_wake_phrase`, `push_to_talk`, 8 s capture/PTT timeouts, mic status) |
+| `app/core/bootstrap.py` | `create_assistant()` wires real `AudioManager`, `SileroVadModel`, `SpeechToText`, `TTSManager`, `GroqProvider`, injects `OpenWakeWordEngine(paths.wakeword_models_dir)` (wake enabled, default phrase), and attaches `TranslationManager(ArgosTranslator(paths.translation_dir), ...)` sharing `AudioManager` + `TTSManager` |
 | `app/translation/` | PySide6-free offline translation: `errors.py`, `language_detector.py` (en/ja script detection), `translator.py` (`ArgosTranslator`, lazy init, `<data_dir>/translation`, offline SBD fallback, streamed install/cancel/remove), `translation_manager.py` (worker thread, text-first events, click-only speech + replay cache, cross-feature preemption) |
 | `app/ai/prompts.py` | Default system prompt (“You are Personal AI…” — Japanese-first, short replies), `build_messages`, `clean_history` |
 | `app/ai/providers/` | `ChatProvider` ABC + typed `ProviderError`s (`base.py`); `GroqProvider` with env key, `complete()`, error mapping (`groq_provider.py`) |
-| `app/voice/errors.py` | `VoiceError`, `AudioError`, `MicrophoneError`, `PlaybackError`, `SpeechToTextError`, `TTSError`, `TTSCancelled` |
+| `app/voice/errors.py` | `VoiceError`, `AudioError`, `MicrophoneError`, `PlaybackError`, `SpeechToTextError`, `TTSError`, `TTSCancelled`, `WakeWordError` |
+| `app/voice/wake_word.py` | PySide6-free local wake engine: `WakeWordEngine` protocol, `OpenWakeWordEngine` (ONNX from openWakeWord 0.6.0, lazy one-time atomic model download, int16 frame buffering, threshold 0.5 / 2-frame patience / 1.5 s cooldown, reset/close), `WakeDetection`, `WakePhrase`, `WAKE_PHRASES` (Hey Jarvis default, Alexa, Hey Mycroft, Hey Rhasspy), `get_wake_phrase`, `wake_phrase_choices` |
 | `app/voice/microphone.py` | `MicrophoneStream` (16 kHz mono float32, 512-frame blocks, bounded drop-oldest queue), device listing |
 | `app/voice/vad.py` | `VadConfig`, `DetectionSignal`, `SpeechDetector` (threshold 0.5, 0.7 s silence, 0.4 s min speech, 8-chunk pre-roll, reset-safe), `SileroVadModel` |
 | `app/voice/speech_to_text.py` | `SpeechToText` Faster-Whisper singleton (`base`, CPU, int8, beam 1, no VAD filter, no previous-text conditioning), `TranscriptionResult` |
 | `app/voice/text_to_speech.py` | `TTSManager` for persistent worker subprocess: request ids, cooperative cancel, late-file cleanup, crash restart, `shutdown` |
 | `app/voice/tts_worker.py` | Ported Kokoro worker (`KPipeline(lang_code='j')` + lazy `'a'`/`'j'` cache, `jf_alpha`/`af_heart`, speed 1.0, 24 kHz, `split_pattern=r'\n+'`), JSON-line protocol, stdout reserved |
 | `app/voice/audio_manager.py` | `AudioManager` single owner: input open/close/flush/read, `play_file`/`play_audio`, `stop_playback`, `is_playing`, device setters, `close`; `SoundDevicePlayback` |
-| `app/interface/bridge.py` | `EngineBridge(QObject)`: queued signals from Assistant & TranslationManager events, command forwarding (`send_text`/`regenerate` with `speak`, `warmup_tts`, translation/speech/model commands), thread-safe history snapshot |
+| `app/interface/bridge.py` | `EngineBridge(QObject)`: queued signals from Assistant & TranslationManager events, command forwarding (`send_text`/`regenerate` with `speak`, `warmup_tts`, translation/speech/model commands, `set_wake_word_enabled`, `set_wake_phrase`, `push_to_talk`), wake/mic signals (`wake_state_changed`, `wake_detected`, `mic_status_changed`), `wake_phrase_choices()` static, thread-safe history snapshot |
 | `app/interface/pages/chat_page.py` | Live chat: `send_text`, `regenerate` (with `speak` flag), streaming-ready reply handlers, composer busy through spoken replies (`on_engine_state`), error bubbles (display-only), Stop, Retry, voice utterances in timeline |
-| `app/interface/pages/voice_page.py` | Live states only (preview grid removed), Stop speaking (thinking/generating_speech/speaking), Try again (error/offline), Mute (Ctrl+M), Switch to chat |
+| `app/interface/pages/voice_page.py` | Live states only incl. `awaiting_wake` (preview grid removed), Stop speaking (thinking/generating_speech/speaking), Try again (error/offline), Mute (Ctrl+M), live mic status pill (`set_mic_status`), wake toggle + phrase selector (`EngineBridge.wake_phrase_choices()`) + Push to talk for manual fallback, wake detection tooltip feedback, Switch to chat |
 | `app/interface/pages/translation_page.py` | Offline `TranslationPage`: Auto-detect/English/日本語 selectors, Swap, char counter + Ctrl+Enter, Clear/Translate, selectable result, Copy with feedback, click-only Speak/replay with loading/playing status, Offline models install/cancel/remove UI |
-| `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; stops translation speech when leaving Translation page; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
+| `app/interface/pages/settings_page.py` | Settings shell with Stage 5 wake toggle/phrase selector and live mic status pill in Voice/Privacy sections (backed by the same `EngineBridge` wake/mic commands/signals; other settings remain Stage 2 placeholders) |
+| `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; stops translation speech when leaving Translation page; wires Voice/Settings wake & push-to-talk controls to bridge commands and wake/mic signals back to both pages; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
 | `app/interface/components/` | `ChatComposer` reply-mode toggle “Text only / Text + voice” (default text-only, disabled while busy) with `volume-2` icon; `Sidebar` entry `"translation"` (`languages` icon, `Ctrl+3`), footer updated to offline translation + `v0.1.0 · Stage 3.5 offline translation`; `TopBar` “Chat & voice live” |
 | `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | `styles.py` adds translation panels/progress/notice QSS; `assets/icons/` now 31 SVGs (+`languages`, `arrow-left-right`, `download`); History/Memory/Activity still sample data |
-| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (34), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (16) |
-| `tests/integration/` | `test_ui_engine_integration.py` (12: 6 chat/voice + 6 translation/preemption) — real MainWindow + EngineBridge + Assistant + TranslationManager with fakes |
+| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (36), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (16), `test_wake_word.py` (12), `test_assistant_wake.py` (11) |
+| `tests/integration/` | `test_ui_engine_integration.py` (13: 6 chat/voice + 6 translation/preemption + 1 Stage 5 wake UI path) — real MainWindow + EngineBridge + Assistant + TranslationManager with fakes |
 | `.env` | Exists locally (git-ignored, never committed): `GROQ_API_KEY` copied from the prototype after explicit user approval (2026-12-17); only `.env.example` is tracked |
 | Original prototypes | Untouched (read-only references) |
 
@@ -172,25 +186,33 @@ Stage 5, streaming voice pipeline Stage 4.
 
 ## Known issues / limitations
 
-- **Human hardware check pending:** live Groq text, real-model voice loop and
-  synthetic-audio barge-in passed, but a human speaking into the real microphone
-  in the GUI (and speakers-vs-headphones barge-in/echo behaviour) has not been
-  recorded yet. The `.env` key came from the prototype with explicit user
-  approval; never print/commit `.env`.
-- **Non-streaming voice (by design for Stage 3):** one full Groq reply, then
-  one Kokoro synthesis of the whole reply. First spoken reply can take tens of
-  seconds on cold start (Kokoro pipeline load 26–43 s; VAD+Whisper warmup too).
-  Stage 4 adds sentence-level streaming.
+- **Human hardware checks pending:** live Groq text, real-model voice loop and
+  synthetic-audio barge-in passed, and wake detection passed on synthetic TTS
+  clips and quiet noise, but a person speaking into the real microphone in the
+  GUI, real room-noise false-wake behaviour, and barge-in echo on laptop
+  speakers vs headphones have not been recorded yet. The `.env` key came from
+  the prototype with explicit user approval; never print/commit `.env`.
+- **Wake word built-in English only:** openWakeWord 0.6.0 ships the four
+  catalog phrases (Hey Jarvis default, Alexa, Hey Mycroft, Hey Rhasspy); custom
+  Japanese/Nepali phrases need a different backend/training (swap behind
+  `WakeWordEngine`). First wake use downloads ~3.6 MB ONNX models and needs
+  internet once; until then wake is unavailable and Push to talk fallback
+  works with a safe error message. Wake measurements used synthetic clips and
+  quiet noise, not a human microphone test.
+- **Wake preference is session-only:** wake enable/phrase reset to default on
+  app restart (persistent settings Stage 7). `warmup` loads wake models in
+  the background when the first voice session starts; first load ~5–9 s.
 - **No echo cancellation:** on open speakers the assistant's own voice may
-  trigger barge-in; headphones are the supported default. Needs the manual test
-  and possibly tuning in Stage 7/8.
-- **Stop during provider call** drops the reply when it arrives; the Groq HTTP
-  request itself is not aborted (no streaming yet).
-- **Reply mode is session-only and non-streaming:** the Text only / Text +
-  voice toggle resets to Text only on restart (persisted settings are Stage 7),
-  and a spoken typed reply waits for the full text reply before Kokoro runs, so
-  the first spoken reply is slow on a cold worker (~25.7 s Kokoro load measured
-  live).
+  trigger barge-in and/or the wake word once listening resumes; headphones are
+  the supported default. Needs the manual test and possibly tuning in Stage
+  7/8.
+- **Reply mode is session-only:** the Text only / Text + voice toggle resets to
+  Text only on restart (persisted settings are Stage 7); first spoken audio on
+  a cold speech worker is still delayed by Kokoro pipeline loading.
+- **Synthetic-measurement limits:** CPU measured with app-shaped chunks on
+  this laptop CPU; ONNX load ranged ~5.1–8.6 s across runs. Real-time wake
+  monitoring is ~10.8% of one core, but a long-running field test on the
+  user's laptop battery/room is still recommended.
 - **Voice history language:** Whisper auto-detects language; the system prompt
   asks for short Japanese-default replies and the model switches to English
   when the user does (verified live for Japanese and English; Nepali not yet
@@ -207,8 +229,9 @@ Stage 5, streaming voice pipeline Stage 4.
 
 ## What is NOT started
 
-Stage 4 streaming pipeline (Groq streaming + sentence buffer + sentence queue +
-ordered playback + cancellation at every stage + timing instrumentation),
-Stage 5 wake word, Stage 6 SQLite memory/history, Stage 7 persistent settings
-(incl. devices, voice, speed, VAD sensitivity), Stage 8 optimization/stability
-hardening, Stage 9 web-readiness/API boundary docs.
+Stage 6 SQLite memory/history (conversation store, memory CRUD, history page
+wiring), Stage 7 persistent settings (incl. devices, voice, speed, VAD
+sensitivity, saved wake toggle/phrase), Stage 7.5 providers & translation
+catalog, Stage 8 optimization/stability hardening, Stage 9 web-readiness/API
+boundary docs. Wake word, streaming pipeline, offline translation and reply
+modes are implemented (Stages 3–5 above).

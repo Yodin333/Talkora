@@ -26,6 +26,16 @@ VOICE_STATES: dict[str, dict] = {
         "intensity": 0.20,
         "speed": 1.0,
     },
+    "awaiting_wake": {
+        "label": "Awaiting wake word",
+        "title": "Say the wake phrase",
+        "description": "Listening only for the wake word. Speech stays on this device and is not transcribed until the phrase is detected.",
+        "tone": "info",
+        "color": "accent_blue",
+        "animated": True,
+        "intensity": 0.30,
+        "speed": 0.65,
+    },
     "listening": {
         "label": "Listening",
         "title": "Listening…",
