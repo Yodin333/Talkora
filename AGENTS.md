@@ -20,16 +20,14 @@ needed to continue belongs in this repository.
   folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stages 0–3.5 implemented (Stage 3 = live non-streaming text chat +
-  Voice mode; Stage 3.5 = offline English ↔ Japanese translation + click-only
-  speech sharing the single `AudioManager` and `TTSManager`; **218 tests
+- **Status:** Stages 0–4 implemented (Stage 4 = sentence-level streaming
+  reply → speech with cancellable `stream_chat`, `SentenceBuffer` ja/en/ne,
+  bounded queue/audio pipeline, ordered playback, timing events; **240 tests
   passing**). Typed replies can be text-only (default) or text + spoken voice
-  via the composer toggle (D-024). Live Groq text chat, real-model voice loop
-  and barge-in (synthetic mic audio), real-model text+voice typed-reply smoke,
-  and real offline `en↔ja` translation + click-only speech (sockets blocked)
-  verified 2026-12-17. Human microphone / speakers-vs-headphones check still
-  recommended. **Stage 4 (streaming pipeline) is next.** History/Memory/Activity
-  pages still use in-memory sample data.
+  via the composer toggle (D-024). Live Groq streaming smoke passed
+  2026-12-17/18 (9 deltas, first token ~1.8 s). Human microphone /
+  speakers-vs-headphones check still recommended. **Stage 5 (wake word) is next.**
+  History/Memory/Activity pages still use in-memory sample data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
   `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.
@@ -119,17 +117,14 @@ branch) when safe. Git identity is configured globally on this machine.
 
 ## Current next step
 
-**Stage 4 — Streaming pipeline** (see `docs/TASKS.md` and `docs/HANDOFF.md`):
-Groq `stream_chat` with cooperative cancellation, sentence buffer (Japanese /
-English / Nepali punctuation aware), bounded sentence queue → Kokoro worker,
-ordered non-overlapping playback starting before the full reply finishes,
-cancellation at every stage with monotonic generation ids, timing
-instrumentation and error handling. Live Groq + real-model voice/barge-in
-checks already passed with the key in the project `.env`; a human hardware
-check (real microphone voice loop; barge-in on laptop speakers vs headphones)
-is still worth doing and recording in `docs/TESTING.md` when the user is at the
-laptop. Keep the “You are Personal AI…” identity line in the system prompt
-(D-022).
+**Stage 5 — Wake word** (see `docs/TASKS.md` and `docs/HANDOFF.md`):
+compare and select a lightweight local wake-word engine (D-006), mic active
+indicator + mute/disable controls, separate wake detection from normal STT,
+false-activation/CPU measurements and a push-to-talk fallback. Stage 4
+(streaming pipeline) is complete and tested. A human hardware check (real
+microphone voice loop; barge-in on laptop speakers vs headphones) is still
+worth doing and recording in `docs/TESTING.md` when the user is at the laptop.
+Keep the “You are Personal AI…” identity line in the system prompt (D-022).
 
 Stage 3 details, file map and gotchas are in `docs/HANDOFF.md`; do not re-port
 the voice engine — it exists and is tested.

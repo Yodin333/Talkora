@@ -233,8 +233,8 @@ class ChatPage(QWidget):
     def on_reply_delta(self, text: str) -> None:
         if self._stream_message is None or self._stream_bubble is None:
             return
-        self._stream_message.content = text
-        self._stream_bubble.set_content(text)
+        self._stream_message.content = (self._stream_message.content or "") + text
+        self._stream_bubble.set_content(self._stream_message.content)
         self._stream_bubble.setVisible(True)
         self._scroll_to_bottom()
 

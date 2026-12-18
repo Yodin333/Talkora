@@ -191,13 +191,49 @@ User speech
     flushed, Kokoro response cancelled/ignored by request id, playback stopped
 ```
 
-Guarantees:
-- Never cut sentences mid-way; keep sentence order; no overlapping playback.
-- A monotonic **turn id / generation id** tags text, TTS requests and audio
-  chunks; anything from an older generation is dropped even if it arrives late.
-- Cancellation is cooperative (`threading.Event`) and checked in loops; workers
-  join with timeout on shutdown; no leaked threads/processes.
-- UI updates are emitted as throttled events, never blocking workers.
+**Stage 4 implemented flow (sentence-level streaming):**
+
+- **Provider:** `ChatProvider.stream_chat(messages, *, cancel_event=None)` is a
+  generator (non-abstract; default delegates to `complete()` and yields the
+  whole reply once). `GroqProvider.stream_chat` calls the SDK with
+  `stream=True`, checks `cancel_event` before/between/after chunks, closes the
+  stream in `finally`, maps errors with `_map_exception`, and raises
+  `ProviderResponseError("Groq returned an empty response. Please try again.")`
+  when nothing was produced.
+- **SentenceBuffer (`app/ai/streaming.py`):** `push(delta)` emits completed
+  sentences (ja `。！？`, en `.?!…`, ne `।॥`, closers attached, newline splits,
+  decimal/abbreviation/initial look-ahead; `max_chars=220` soft/hard fallback)
+  and `flush()` returns the tail. It is fed only on the worker thread.
+- **Turn helper threads:** provider deltas → bounded `delta_q` (64) → worker
+  buffer/pending deque (16 max backpressure) → bounded `sentence_q` (8) → TTS
+  helper thread calls `TTSManager.synthesize(..., cancel_event=...)` per
+  sentence → bounded `audio_q` (4) → worker plays strictly in sentence index
+  order, one file at a time (never overlapping). Text-only turns never start
+  TTS or open the mic; `speak=True` text turns play without barge-in; voice
+  turns read mic chunks during playback for barge-in.
+- **Events:** `ReplyStarted` → incremental `ReplyDelta` chunks (appended to the
+  chat bubble) → `ReplyFinished(full_text, cancelled)` when the provider stream
+  ends + buffer flushes, before speech finishes. Empty stripped replies raise
+  `ErrorOccurred` + `ReplyFinished("", True)` + ERROR. Speech errors
+  (`ErrorOccurred`) keep the completed reply and enter ERROR. Cancellation
+  before `ReplyFinished` emits `ReplyFinished(partial_text, True)`. In voice
+  mode `GENERATING_SPEECH`/`SPEAKING` follow `ReplyFinished` (generation state
+  waits until the stream or one poll tick completes for immediate one-sentence
+  replies).
+- **Cancellation:** each turn has a monotonic `turn_id` and a `_TurnCancel`
+  view (`external` Stop/preemption/session event + `internal` barge-in event).
+  Stop, session end, preemption and barge-in set the turn cancel, set
+  `sentence_done`, join the TTS thread (0.5 s), stop playback and unlink the
+  current/queued/drained WAVs; helper threads use bounded puts that abort on
+  cancel, and stale audio queued before cancel is never played.
+- **Timing:** `TimingEvent(turn_id, capture_s, stt_s, first_token_s,
+  text_complete_s, first_audio_s, total_s, ram_mb, cancelled)` emitted once per
+  turn; `app/core/timing.py` samples process RAM (Windows
+  `K32GetProcessMemoryInfo`, optional psutil). `EngineBridge.timing` forwards
+  as a Qt signal.
+- `INTERRUPTED` is shown briefly when barge-in stops playback; the captured new
+  utterance immediately re-enters at `TRANSCRIBING`. `LISTENING`/`IDLE`/`ERROR`
+  transitions otherwise match the Stage 3 flow below, now with streamed deltas.
 
 ## 6. Application state model
 
@@ -210,7 +246,7 @@ any → ERROR / OFFLINE (recoverable → IDLE)
 `INTERRUPTED` is shown briefly when barge-in stops playback; the captured new
 utterance immediately re-enters at `TRANSCRIBING`.
 
-**Stage 3 implemented flow (non-streaming):**
+**Stage 3/4 implemented flow (non-streaming voice engine, streaming replies):**
 
 - Voice session: `start_session()` → if provider unconfigured → `ERROR` (held,
   no mic) until restart/stop. Otherwise LISTENING (mic open).
@@ -243,11 +279,15 @@ utterance immediately re-enters at `TRANSCRIBING`.
   oldest on overflow); the worker pumps commands inside every poll loop so
   `stop_session`, `stop_response`, `set_muted`, `restart_session` and
   `shutdown` are handled promptly.
-- **Helper threads:** provider `complete()` and `tts.synthesize()` run on
-  short-lived daemon threads; the worker polls their result queue every 50 ms
-  and can abandon the result on cancel (per-reply `cancel_event` +
-  `_stop_requested`), deleting late WAV files. A warmup daemon thread loads
-  Silero → Whisper → starts the Kokoro worker on the first configured session.
+- **Helper threads:** Stage 4 runs provider `stream_chat()` on
+  `assistant-provider` and sentence TTS on `assistant-tts-stream`, feeding
+  bounded `delta_q` (64), `sentence_q` (8) and `audio_q` (4); the single
+  `assistant-worker` loop pumps all of them plus the playback state and
+  commands. Each turn has a monotonic `turn_id` and `_TurnCancel`; Stop,
+  session end, preemption and barge-in cancel helpers cooperatively, join the
+  TTS thread with timeout, and drop/unlink current + queued WAVs so stale
+  audio can never play. A warmup daemon thread loads Silero → Whisper →
+  starts the Kokoro worker on the first configured session.
 - **Capture:** `sounddevice` callback puts copies into a bounded drop-oldest
   queue (`MicrophoneStream`, 64 chunks); `AudioManager` is the sole owner;
   the worker reads chunks and feeds Silero + `SpeechDetector`.
@@ -260,8 +300,8 @@ utterance immediately re-enters at `TRANSCRIBING`.
   playback the worker keeps reading mic chunks for barge-in detection.
 - **Shutdown:** `Assistant.shutdown()` flags shutdown, joins the worker (6 s),
   then `tts.shutdown(3 s)` (stdin close → wait → terminate → kill) and
-  `audio.close()`; idempotent. Stage 4 will add monotonic generation ids so
-  late sentence audio can never play.
+  `audio.close()`; idempotent. Per-turn cancel + `turn_id` guarantees late
+  sentence audio can never play.
 - All queues bounded; drop stale input on mute/unmute and after turns.
 
 ## 8. Data storage (Stage 6; schema draft)

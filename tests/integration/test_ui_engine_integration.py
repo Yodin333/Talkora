@@ -675,3 +675,54 @@ def test_translation_missing_model_shows_safe_error_without_engine_call(make_sta
     assert stack.playback.played == []
     assert stack.provider.calls == []
     assert en_ja._status_pill.text() == "Not installed"
+
+
+def test_streamed_reply_updates_bubble_incrementally_and_forwards_timing(make_stack):
+    from app.core.events import TimingEvent
+
+    stack = make_stack()
+    timings = []
+    stack.bridge.timing.connect(timings.append)
+
+    def stream(messages, *, cancel_event=None):
+        yield "こんに"
+        yield "ちは。"
+        yield "元気？"
+
+    stack.provider.stream_chat = stream
+    chat = stack.window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    QApplication.processEvents()
+    composer._input.setPlainText("ストリームで答えて")
+    composer.send_button().click()
+    QApplication.processEvents()
+
+    # Chunks arrive as separate queued bridge signals; the bubble appends them
+    # and ReplyFinished finalizes the exact text/history.
+    assert stack.pump_until(
+        lambda: len(chat._entries) == 2
+        and not composer.is_busy()
+        and chat._entries[-1][0].content == "こんにちは。元気？"
+    )
+    message, bubble = chat._entries[-1]
+    assert message.role == "assistant"
+    assert message.content == "こんにちは。元気？"
+    assert bubble._text.text() == "こんにちは。元気？"
+    assert stack.bridge.snapshot_history() == [
+        {"role": "user", "content": "ストリームで答えて"},
+        {"role": "assistant", "content": "こんにちは。元気？"},
+    ]
+    assert stack.tts.calls == []
+    assert stack.mic.started == 0
+    # Per-turn timing reaches the bridge as a queued Qt signal.
+    assert stack.pump_until(lambda: len(timings) == 1)
+    timing = timings[0]
+    assert isinstance(timing, TimingEvent)
+    assert timing.turn_id >= 1
+    assert timing.first_token_s is not None
+    assert timing.text_complete_s is not None
+    assert timing.text_complete_s >= timing.first_token_s
+    assert timing.first_audio_s is None
+    assert timing.total_s is not None
+    assert timing.cancelled is False

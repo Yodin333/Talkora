@@ -1,20 +1,22 @@
 # Handoff — Personal AI
 
-**Date:** 2026-12-17
-**Session covered:** Stage 3 — Existing voice integration; Stage 3.5 — Offline English ↔ Japanese translation (complete)
+**Date:** 2026-12-18
+**Session covered:** Stage 4 — Streaming pipeline (complete); prior Stage 3/3.5 baseline
 **Repository:** `C:\Users\user\Desktop\AI assistent` (Git, branch `main`)
 
-## TL;DR for the next agent (Stages 0–3.5 baseline)
+## TL;DR for the next agent (Stages 0–4 baseline)
 
-Stages 0–3.5 are implemented and verified. The desktop app now has:
+Stages 0–4 are implemented and verified. The desktop app now has:
 
-- **Chat page** → `EngineBridge` → `Assistant` → `GroqProvider` (`complete()`).
-  Typed replies are text-only by default; the composer toggle “Text only /
-  Text + voice” speaks the reply via Kokoro after the text is final, without
-  opening the microphone (Stop cancels speech; D-024).
-- **Voice mode page** → real mic capture → Silero VAD → Faster-Whisper → Groq →
-  Kokoro worker subprocess → speaker playback, with voice barge-in, Stop, Mute,
-  Try again.
+- **Chat page** → `EngineBridge` → `Assistant` → `GroqProvider.stream_chat()`.
+  Replies stream in as appended `ReplyDelta` chunks. Typed replies are
+  text-only by default; the composer toggle “Text only / Text + voice” speaks
+  the reply via Kokoro after the text is final, without opening the microphone
+  (Stop cancels speech; D-024).
+- **Voice mode page** → real mic capture → Silero VAD → Faster-Whisper → Groq
+  streaming → sentence buffer → Kokoro worker subprocess → ordered playback,
+  with voice barge-in, Stop, Mute, Try again. First sentence audio starts
+  before the full reply finishes.
 - **Translation page (Stage 3.5)** → PySide6-free `app/translation/` (`ArgosTranslator`
   + `TranslationManager`), English ↔ Japanese only (no Nepali, no Groq/history
   dependency), text-first results with click-only speech (`jf_alpha` `lang='j'`,
@@ -24,9 +26,9 @@ Stages 0–3.5 are implemented and verified. The desktop app now has:
 - History/Memory/Activity pages and the conversation store are still in-memory
   mock data (Stages 6/7).
 
-**Tests: 218 passed** (206 unit + 12 integration, all with fakes, no hardware/key
+**Tests: 240 passed** (227 unit + 13 integration, all with fakes, no hardware/key
 needed; `compileall` clean).
-**Real-engine / offline verification passed (2026-12-17):**
+**Verification passed (2026-12-17/18):**
 - Stage 3 real smoke + live Groq text chat + real-model voice loop/barge-in +
   text+voice typed-reply smoke passed (see `docs/TESTING.md`).
 - Stage 3.5 real offline check passed: both v1.1 Argos models (`en→ja`, `ja→en`)
@@ -36,12 +38,58 @@ needed; `compileall` clean).
   68.33 s cold, 0.016 s cache replay; `af_heart` 2.10 s in 11.86 s) through the
   shared worker, error paths verified, Groq/Assistant untouched, 0 leftover WAVs
   and no stray `~/.local/*/argos-translate` directories.
+- Stage 4 live Groq streaming smoke: 9 deltas, first token 1.84 s, 2 sentences
+  (key never printed). Automated streaming/cancel/error/timing tests pass.
 
-**Still pending from Stage 3 (human hardware, non-blocking for Stage 4):** a
-person speaking into the real microphone in the GUI with real audible playback,
-and the barge-in echo comparison on laptop speakers vs headphones. Record
-results in `docs/TESTING.md` and update `TASKS.md` / `DEVELOPMENT_STATUS.md`.
-**Next stage: Stage 4 — Streaming pipeline.**
+**Still pending (human hardware, non-blocking for Stage 5):** a person speaking
+into the real microphone in the GUI with real audible playback, and the
+barge-in echo comparison on laptop speakers vs headphones. Record results in
+`docs/TESTING.md` and update `TASKS.md` / `DEVELOPMENT_STATUS.md`.
+**Next stage: Stage 5 — Wake word.**
+
+## What was built in Stage 4
+
+- **`app/ai/streaming.py`:** `SentenceBuffer` + `split_sentences` — incremental
+  ja (`。！？`), en (`.?!…`, look-ahead, decimals/abbreviations/initials) and
+  ne (`।॥`) boundary rules, closers attached, newline splits, `max_chars=220`
+  soft/hard fallback. Worker-thread only (not thread-safe).
+- **`app/ai/providers/base.py`:** non-abstract `stream_chat(messages, *,
+  cancel_event=None)` generator; default delegates to `complete()` and yields
+  the whole reply once (legacy fakes/tests keep working).
+- **`app/ai/providers/groq_provider.py`:** `stream_chat` with `stream=True`,
+  per-chunk cancel checks, `finally` stream close, typed error mapping and an
+  empty-response `ProviderResponseError`.
+- **`app/core/assistant.py`:** unified `_run_stream_turn` for text and voice:
+  provider helper thread → bounded `delta_q` (64) → `SentenceBuffer` → pending
+  deque (16 backpressure) → bounded `sentence_q` (8) → TTS helper thread →
+  bounded `audio_q` (4) → single worker loop playing strictly by index (no
+  overlap). `_TurnCancel` (external Stop/preemption/session + internal
+  barge-in), monotonic `turn_id`, `_stream_provider_runner`,
+  `_stream_tts_runner`, `_queue_put`, audio cleanup helpers. Voice capture/STT
+  timing is tracked in `_session_loop`/`_process_voice_utterance`; barge-in
+  capture keeps the speech start time so `capture_s` is real.
+- **`app/core/events.py` + `app/core/timing.py`:** frozen `TimingEvent(turn_id,
+  capture_s, stt_s, first_token_s, text_complete_s, first_audio_s, total_s,
+  ram_mb, cancelled)` and `sample_process_ram_mb()` (optional psutil, Windows
+  `K32GetProcessMemoryInfo`).
+- **UI:** `EngineBridge.timing` signal forwards `TimingEvent`;
+  `ChatPage.on_reply_delta` appends deltas instead of replacing the bubble.
+- **Tests (+22):** `tests/unit/test_streaming.py` (8),
+  `tests/unit/test_assistant_streaming.py` (7), 5 provider streaming cases,
+  1 UI delta test, 1 integration streamed-reply + timing test.
+
+**Stage 4 gotchas:**
+- `_TurnCancel` must be passed to `TTSManager.synthesize` (it only needs
+  `.is_set()`); barge-in uses `set_internal()` so the subsequent
+  `_capture_barge_in` does not mistake it for an explicit Stop.
+- `ReplyFinished` must be emitted before the `generating_speech` state; for an
+  immediate single-sentence reply the state transition is delayed until the
+  provider stream finishes or one extra poll tick passes.
+- `psapi.GetProcessMemoryInfo` returned 0 on this machine; use
+  `kernel32.K32GetProcessMemoryInfo` with explicit argtypes/restype.
+- Provider helper threads are not joined on cancel (a gated fake/network client
+  may block); they observe the cancel event. TTS helper threads are joined with
+  a 0.5 s timeout and all current/queued WAVs are unlinked on cleanup.
 
 ## What was built in Stage 3.5
 

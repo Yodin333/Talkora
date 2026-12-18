@@ -426,3 +426,64 @@ click-only local speech.
 - **Independence:** `app/translation` never imports Groq/AI conversation code;
   translation works with sockets blocked once models exist. PySide6-free;
   `EngineBridge` only forwards commands and converts events to queued signals.
+
+## D-026 - Stage 4 streaming: sentence-level pipeline with per-turn cancellation
+
+- **Provider API:** `ChatProvider.stream_chat(messages, *, cancel_event=None)` is
+  a generator and deliberately **non-abstract**; the default delegates to
+  `complete()` and yields the whole reply once. This keeps every existing fake
+  and test working and lets future providers opt in. `GroqProvider` implements
+  true streaming (`stream=True`), checks cancellation per chunk, closes the
+  stream in `finally`, maps SDK errors through `_map_exception`, and raises
+  `ProviderResponseError("Groq returned an empty response. Please try again.")`
+  when no content arrives.
+- **Sentence buffer:** `app/ai/streaming.SentenceBuffer` is the only place that
+  decides sentence boundaries. It is **not thread-safe** and is fed only on the
+  `assistant-worker` thread. Japanese/Nepali terminators split immediately;
+  ASCII `.` waits for one look-ahead character and protects decimals
+  (`3.14`), common abbreviations (`Mr.`, `e.g.`, `U.S.`) and single-letter
+  initials; closing quotes/brackets stay attached; newlines split; a
+  `max_chars=220` soft break (word boundary when possible, hard split for long
+  CJK runs) prevents unbounded sentences. Speech is therefore **sentence-level
+  streaming**, never token-level.
+- **Single streaming turn:** `Assistant._run_stream_turn` replaces the Stage 3
+  `_generate_reply`/`_synthesize_with_cancel`/`_play_with_barge_in` paths for
+  both text and voice. Provider deltas feed `ReplyDelta` and the buffer; a
+  bounded pending deque (16) provides backpressure on `delta_q` (64);
+  completed sentences go to a bounded `sentence_q` (8) consumed by one TTS
+  helper thread; its results go to a bounded `audio_q` (4). The worker plays
+  strictly by sentence index, one WAV at a time, starting as soon as index 0 is
+  ready - before the full reply finishes. Typed text-only turns never start
+  TTS; `speak=True` typed turns play without opening the mic or barge-in; voice
+  turns keep reading mic chunks during playback.
+- **Cancellation:** every turn gets a monotonic `turn_id` and a `_TurnCancel`
+  view combining the external event (Stop/preemption/session end) with an
+  internal event (barge-in). Barge-in must stop provider/TTS helper threads
+  without making `_capture_barge_in` see an external cancel, hence the split.
+  On any cancel the worker sets `sentence_done`, joins the TTS thread (0.5 s),
+  stops playback and unlinks the current + queued + drained WAVs; helper puts
+  are bounded and abort on cancel. `ReplyFinished(partial, True)` is emitted
+  only if the full reply was not already finished, so Stop during speech never
+  duplicates it. Stale sentence audio can never reach the speaker.
+- **State/event ordering:** THINKING → `ReplyStarted` → streamed `ReplyDelta` →
+  `ReplyFinished(full, False)` → GENERATING_SPEECH → SPEAKING. For an
+  immediate one-sentence reply the GENERATING_SPEECH transition is delayed
+  until the provider stream is done or one extra poll tick has passed, so
+  `ReplyFinished` always precedes the speech state. Errors: provider failure
+  → `ErrorOccurred` → `ReplyFinished("", True)` → ERROR; TTS/playback failure
+  keeps the already-finished text, reports `ErrorOccurred`, cleans audio and
+  enters ERROR for `error_display_s`.
+- **Timing:** one `TimingEvent` per turn with `turn_id`, `capture_s`, `stt_s`,
+  `first_token_s`, `text_complete_s`, `first_audio_s`, `total_s`, `ram_mb`,
+  `cancelled`. Durations are relative to the turn/provider start; `turn_id`
+  comes from `itertools.count(1)`. RAM uses optional `psutil`, otherwise
+  Windows `K32GetProcessMemoryInfo` (`psapi.GetProcessMemoryInfo` returned 0 on
+  this machine). `EngineBridge.timing` forwards it as a queued Qt signal; the
+  UI only appends deltas to the open assistant bubble.
+- **Trade-offs:** helper threads are short-lived daemons rather than a fixed
+  pool (one provider + one TTS thread per active turn, joined where possible);
+  the provider thread is intentionally not joined on cancel because a fake or
+  network client may be gated - it sees the cancel event and exits. The TTS
+  helper blocks in `synthesize()` but that method checks its cancel event every
+  50 ms and abandons/unlinks late WAVs. Memory stays bounded by the three queue
+  sizes and the 16-sentence pending cap.

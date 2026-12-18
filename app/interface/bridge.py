@@ -21,6 +21,7 @@ from app.core.events import (
     ReplyFinished,
     ReplyStarted,
     StateChanged,
+    TimingEvent,
     UserUtterance,
 )
 from app.translation.language_detector import LANGUAGES, SUPPORTED_PAIRS
@@ -43,6 +44,7 @@ class EngineBridge(QObject):
     reply_delta = Signal(str)
     reply_finished = Signal(str, bool)  # text, cancelled
     error_occurred = Signal(str)
+    timing = Signal(object)  # TimingEvent (see app.core.events)
 
     # Offline translation events (queued to the GUI thread automatically).
     translation_started = Signal(str, str, str)  # request id, from code, to code
@@ -87,6 +89,8 @@ class EngineBridge(QObject):
             self.reply_finished.emit(event.text, bool(event.cancelled))
         elif isinstance(event, ErrorOccurred):
             self.error_occurred.emit(event.message)
+        elif isinstance(event, TimingEvent):
+            self.timing.emit(event)
 
     # ------------------------------------------ translation events/commands
     def _on_translation_event(self, event) -> None:

@@ -3,7 +3,7 @@
 The API key is read lazily from ``GROQ_API_KEY`` (loaded from the project
 ``.env`` via :func:`app.core.config.load_env`) and is never logged or copied.
 Stage 3 performs one complete, non-streaming reply per request; Stage 4 adds
-streaming and cancellation.
+streaming (:meth:`GroqProvider.stream_chat`) and cancellation.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Callable, Sequence
+from typing import Callable, Iterator, Sequence
 
 from .base import (
     ChatProvider,
@@ -117,6 +117,57 @@ class GroqProvider(ChatProvider):
         if not text:
             raise ProviderResponseError("Groq returned an empty response. Please try again.")
         return text
+
+    def stream_chat(
+        self,
+        messages: Sequence[Message],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[str]:
+        """Stream Groq reply deltas with cooperative cancellation."""
+        client = self._get_client()
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        stream = None
+        produced = False
+        try:
+            stream = client.chat.completions.create(  # type: ignore[attr-defined]
+                model=self.model,
+                messages=list(messages),
+                stream=True,
+            )
+            for chunk in stream:
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                try:
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    content = getattr(delta, "content", None)
+                except Exception as exc:
+                    logger.warning("Groq stream chunk could not be parsed: %s", type(exc).__name__)
+                    raise ProviderResponseError("Groq returned an unexpected response.") from exc
+                if isinstance(content, str) and content:
+                    produced = True
+                    yield content
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            if not produced:
+                raise ProviderResponseError(
+                    "Groq returned an empty response. Please try again."
+                )
+        except ProviderError:
+            raise
+        except Exception as exc:  # mapped below; never log the API key
+            raise self._map_exception(exc) from exc
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
 
     # ----------------------------------------------------------- error mapping
     @staticmethod

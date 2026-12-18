@@ -19,8 +19,8 @@ Unit tests must run without a real API key, microphone, speaker or network.
 | Storage (history, memory) | Unit tests against temp SQLite DB (Stage 6) | No |
 | VAD / STT | `SpeechDetector` + `SileroVadModel` logic unit tests (`tests/unit/test_voice_input.py`), fake-Whisper tests (`tests/unit/test_speech_to_text.py`); real models smoke-tested manually (recorded below) | No for unit tests; real smoke uses local caches |
 | TTS worker | Protocol unit tests with a fake worker subprocess (`tests/unit/test_tts_manager.py`); real worker smoke-tested manually | Local model cache |
-| Orchestrator (`Assistant`) | `tests/unit/test_assistant.py` — real `AudioManager` + fake mic/playback/VAD/STT/TTS/provider, small timings; 33 tests | No |
-| Streaming + interruption | Stage 3: deterministic barge-in/stop tests with fakes (`test_assistant.py`, integration); manual barge-in on speakers & headphones still to record; Stage 4 adds streaming timing tests | Manual part yes |
+| Orchestrator (`Assistant`) | `tests/unit/test_assistant.py` — real `AudioManager` + fake mic/playback/VAD/STT/TTS/provider, small timings; 37 tests; `tests/unit/test_assistant_streaming.py` adds 7 streaming/cancel/TTS-error/barge-in cases | No |
+| Streaming + interruption | `tests/unit/test_streaming.py` (SentenceBuffer ja/en/ne rules), provider streaming cases in `test_ai_provider.py`, `test_assistant_streaming.py` (ordered non-overlapping playback before reply completion, stale-audio drops, Stop at provider/TTS/playback stages, timings) and UI/integration delta + timing tests; manual barge-in on speakers & headphones still to record | Manual part yes |
 | Wake word | False-activation clips + CPU measurement script (Stage 5) | Manual part yes |
 | UI | Headless Qt smoke tests with `FakeAssistant` + real `EngineBridge` (`tests/unit/test_ui_smoke.py`) + UI→bridge→Assistant integration with fakes (`tests/integration/test_ui_engine_integration.py`) + real `windows`-platform screenshot review (Stage 2) | No |
 
@@ -294,11 +294,55 @@ Both official v1.1 Argos packages (`en→ja`, `ja→en`) installed via `ArgosTra
   playback. Streaming in Stage 4 targets lower time-to-first-audio; warmup
   ordering/timing should be re-measured there.
 
+## Stage 4 verification record (2026-12-18)
+
+### Automated tests - 240 passed (+22 new tests)
+
+- `tests/unit/test_streaming.py` (8): Japanese/Nepali terminators and closers,
+  English punctuation + repeated marks, decimals/abbreviations/initials,
+  newline splits, incremental look-ahead for ASCII `.`, `flush()` tails and
+  `max_chars` word/hard splits.
+- `tests/unit/test_ai_provider.py` (+5): Groq `stream_chat` yields deltas with
+  `stream=True`, ignores empty choices, closes the stream; cancellation before
+  and between chunks; empty stream raises `ProviderResponseError`; SDK errors
+  map to typed errors and close the stream; the non-abstract default delegates
+  to `complete()`.
+- `tests/unit/test_assistant_streaming.py` (7): text streaming emits
+  incremental deltas with no TTS/mic and one `TimingEvent`; multi-sentence
+  speech starts while the provider stream is open, plays strictly in order with
+  no overlap; Stop mid-stream drops already-synthesized stale audio; Stop
+  before the first sentence produces no speech; barge-in cancels the old turn
+  and discards the tail; provider error mid-stream cleans audio and reports
+  `ErrorOccurred` before terminal `ReplyFinished`; TTS error on the second
+  sentence keeps the completed reply, stops playback and removes WAVs.
+- `tests/unit/test_ui_smoke.py` (+1): streamed `ReplyDelta` events append to the
+  open assistant bubble and `ReplyFinished` finalizes history.
+- `tests/integration/test_ui_engine_integration.py` (+1): a real
+  `Assistant` + `EngineBridge` streamed reply updates the bubble incrementally
+  and forwards a `TimingEvent` through the queued Qt `timing` signal.
+
+Command: `$env:PYTHONIOENCODING='utf-8'; $env:QT_QPA_PLATFORM='offscreen';
+.\venv\Scripts\python.exe -m pytest -q` → **240 passed in 62.05 s**;
+`compileall` clean.
+
+### Live Groq streaming smoke (2026-12-18)
+
+With the project-local `.env` key (never printed): `GroqProvider.stream_chat`
+against `openai/gpt-oss-20b` produced **9 deltas**, first token **1.84 s**,
+total **1.84 s**, and `SentenceBuffer` emitted **2 sentences** (longest 17
+chars). No key or `.env` contents were logged.
+
+### Not yet done manually
+
+- Human microphone voice loop with real audible playback and barge-in on laptop
+  speakers vs headphones (same pending item as Stage 3; automated barge-in uses
+  synthetic mic chunks).
+
 ## Manual test checklist (to fill in each later stage)
 
 - [~] Stage 2: launch app, navigate all pages, switch theme, resize window, copy message, Japanese/Nepali text rendering — automated tests + real-platform screenshot review passed (2026-12-17); a short human click-through by the user is still recommended (e.g., window resize and focus/keyboard feel)
 - [~] Stage 3: real mic → transcript; text chat → voice reply; interrupt while speaking (speakers, then headphones) — component-level real smoke (real mic open/read, real playback, real Silero/Whisper/Kokoro TTS→STT), live Groq text + real-model voice loop/barge-in (synthetic mic audio) and live text+voice typed-reply smoke (fake playback, no mic) passed 2026-12-17; human voice test via the real microphone and speakers-vs-headphones barge-in comparison still pending
-- [ ] Stage 4: first-sentence audio starts before full reply; no overlapping audio; cancel at every stage; stale audio never plays
+- [x] Stage 4: first-sentence audio starts before full reply; no overlapping audio; cancel at every stage; stale audio never plays — automated fake-provider/TTS/playback tests pass (2026-12-18); live Groq streaming smoke passed; human barge-in comparison still pending
 - [ ] Stage 5: wake word activates from idle; disabled → mic inactive; false activation count; CPU usage
 - [ ] Stage 6: restart app → history restored; search/rename/delete; memories edit/delete; memory toggle off persists
 - [ ] Stage 7: change settings → restart → values persist; invalid values rejected with feedback

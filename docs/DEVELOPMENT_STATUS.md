@@ -1,10 +1,18 @@
 # Development Status
 
-**Last updated:** 2026-12-17
-**Current stage:** Stages 0 + 1 + 2 + 3 + **3.5 (Offline English ↔ Japanese translation)** **implemented & verified** → next: **Stage 4 (Streaming pipeline)**
+**Last updated:** 2026-12-18
+**Current stage:** Stages 0 + 1 + 2 + 3 + 3.5 + **4 (Streaming pipeline)** **implemented & verified** → next: **Stage 5 (Wake word)**
 **Pending user input:** none blocking. Human hardware check still
 recommended: speak to Voice mode with the real microphone, on headphones vs
 laptop speakers (see `TESTING.md`).
+
+### Stage 4 — Streaming pipeline (complete)
+- **Groq streaming:** `GroqProvider.stream_chat()` uses `stream=True`, yields content deltas, checks `cancel_event` before/between/after chunks, closes the stream in `finally`, maps errors to typed `ProviderError` subclasses and rejects empty responses. `ChatProvider.stream_chat()` is a non-abstract generator defaulting to `complete()` for legacy fakes.
+- **Sentence buffer (`app/ai/streaming.py`):** `SentenceBuffer`/`split_sentences` split incrementally on Japanese (`。！？`), English (`.?!…`, look-ahead, decimals/abbreviations/initials protected), Nepali (`।॥`) punctuation, closing quotes attached, newline splits, `max_chars=220` fallback.
+- **Streaming turn (`app/core/assistant.py`):** provider deltas → `ReplyDelta` events; sentences → bounded queue (8) → Kokoro helper thread (request ids via existing `TTSManager` cancel protocol) → bounded audio queue (4) → ordered non-overlapping playback starting before the reply finishes. Per-turn monotonic `turn_id` and `_TurnCancel`; Stop/barge-in/session end clean up current + queued WAVs so stale audio never plays. Typed replies text-only by default; `speak=True` plays without mic/barge-in.
+- **Timings (`app/core/timing.py`, `TimingEvent`):** capture, STT, first token, text completion, first audio, total, RAM (Windows `K32GetProcessMemoryInfo`, optional psutil), `cancelled`; forwarded via `EngineBridge.timing`.
+- **Errors:** provider error mid-stream reports `ErrorOccurred` before `ReplyFinished`, cleans audio, ERROR for `error_display_s`; TTS/playback errors keep completed text and clean up. UI appends streamed deltas in `ChatPage`.
+- **Verification (2026-12-17/18):** **240 pytest passed** (+22 new tests: `test_streaming.py`, provider streaming cases, `test_assistant_streaming.py`, UI delta append, integration streamed reply + timing) + `compileall` clean. Live Groq streaming smoke: 9 deltas, first token 1.84 s, 2 sentences; no key/secrets printed.
 
 ### Stage 3.5 — Offline English ↔ Japanese translation (complete)
 - **Engine:** `argostranslate==1.11.0`, English ↔ Japanese only (Nepali and other scripts rejected explicitly; Kanji-only auto-detect prompts manual 日本語 selection).
@@ -15,12 +23,12 @@ laptop speakers (see `TESTING.md`).
 
 ## Summary
 
-Personal AI now runs a **real (non-streaming) text + voice engine** behind the
+Personal AI now runs a **sentence-level streaming text + voice engine** behind the
 PySide6 desktop UI:
 
 - **Chat page** sends text through `EngineBridge` → `Assistant` → Groq
-  (`openai/gpt-oss-20b`) and renders replies, errors, Stop and Retry from real
-  engine events. Typed replies are **text only by default**; the composer toggle
+  (`openai/gpt-oss-20b`) and renders streamed deltas, errors, Stop and Retry
+  from real engine events. Typed replies are **text only by default**; the composer toggle
   “Text only / Text + voice” makes the engine also speak the reply with Kokoro
   after the text is final (Stop cancels speech; the microphone is never opened
   for typed replies).

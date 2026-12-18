@@ -7,7 +7,8 @@ provider) lives behind :class:`ChatProvider`. No PySide6 imports here.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Sequence
+import threading
+from typing import Iterator, Sequence
 
 Message = dict[str, str]
 
@@ -71,3 +72,24 @@ class ChatProvider(ABC):
 
         Raises a :class:`ProviderError` subclass on failure.
         """
+
+    def stream_chat(
+        self,
+        messages: Sequence[Message],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[str]:
+        """Yield reply text deltas for ``messages``.
+
+        Providers that cannot stream fall back to :meth:`complete` and yield the
+        full reply as one delta. Cancellation is cooperative: implementations
+        check ``cancel_event`` between chunks and stop promptly when set.
+        Raises a :class:`ProviderError` subclass on failure.
+        """
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        text = self.complete(messages)
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        if text:
+            yield str(text)

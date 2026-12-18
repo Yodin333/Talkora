@@ -351,7 +351,7 @@ def test_chat_send_reply_copy_and_retry(window, qt_app, fake_assistant):
     assert placeholder.isHidden()
     assert composer.is_busy()
 
-    # ReplyDelta makes it visible (Stage 3 sends the full reply in one delta).
+    # ReplyDelta appends streamed deltas to the placeholder bubble (Stage 4).
     fake_assistant.emit(ReplyDelta("こんにちは！元気ですよ。"))
     qt_app.processEvents()
     assert not placeholder.isHidden()
@@ -447,6 +447,34 @@ def test_chat_stop_requests_cancel_and_removes_empty_placeholder(window, qt_app,
     # The empty placeholder was removed; the user message stays.
     assert len(chat._entries) == 1
     assert chat.history() == [{"role": "user", "content": "Stop this reply early please"}]
+    assert window.bridge().snapshot_history() == chat.history()
+
+
+def test_chat_streaming_deltas_append_to_bubble(window, qt_app, fake_assistant):
+    chat = window.chat_page()
+    composer = chat.composer()
+    chat.new_conversation()
+    qt_app.processEvents()
+    composer._input.setPlainText("streamed please")
+    composer.send_button().click()
+    qt_app.processEvents()
+
+    fake_assistant.emit(ReplyStarted())
+    fake_assistant.emit(ReplyDelta("こん"))
+    fake_assistant.emit(ReplyDelta("にちは。"))
+    fake_assistant.emit(ReplyDelta("元気？"))
+    qt_app.processEvents()
+    assert len(chat._entries) == 2
+    message, bubble = chat._entries[-1]
+    assert message.content == "こんにちは。元気？"
+    assert bubble._text.text() == "こんにちは。元気？"
+    assert not bubble.isHidden()
+    assert composer.is_busy()
+
+    fake_assistant.emit(ReplyFinished("こんにちは。元気？", False))
+    qt_app.processEvents()
+    assert not composer.is_busy()
+    assert chat.history()[-1] == {"role": "assistant", "content": "こんにちは。元気？"}
     assert window.bridge().snapshot_history() == chat.history()
 
 

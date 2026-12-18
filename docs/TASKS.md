@@ -1,7 +1,7 @@
 # Tasks
 
 Legend: `[x]` done & verified · `[ ]` not started · `[~]` in progress.
-Current focus: **Stage 4 — Streaming pipeline** (Stages 0–3.5 done).
+Current focus: Stage 5 — Wake word (Stages 0–4 done).
 Update after every meaningful work session.
 
 ## Stage 0 — Inspection and planning ✅
@@ -84,15 +84,15 @@ Implementation:
 - [x] Real offline verification script: installed both models via app installer into `%LOCALAPPDATA%\PersonalAI\translation`, blocked network sockets, verified `en→ja` & `ja→en`, text-first/no autoplay, click-only real Kokoro speech (`jf_alpha` + `af_heart`) & replay cache, Assistant/Groq untouched, error/missing-model paths, no leftover WAVs, stray `.local` Argos dirs cleaned
 - [x] Full pytest (`218 passed`) + `compileall`, docs updated (`DEVELOPMENT_STATUS.md`, `HANDOFF.md`, `TESTING.md`, `DECISIONS.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, `README.md`, `AGENTS.md`), committed on `main`
 
-## Stage 4 — Streaming pipeline (next after translation)
+## Stage 4 — Streaming pipeline ✅
 
-- [ ] Groq streaming response with cancellation
-- [ ] Sentence buffer with Japanese/English/Nepali boundary rules (no mid-sentence cuts)
-- [ ] Bounded sentence queue → Kokoro worker request-id protocol
-- [ ] Ordered, non-overlapping playback starting before full response completes
-- [ ] Cancellation at every stage; stale audio can never play after interruption
-- [ ] Timings instrumentation: capture, STT, first token, completion, first audio, total, RAM
-- [ ] Error handling for network/API/TTS failures without crashing
+- [x] Groq streaming response with cancellation
+- [x] Sentence buffer with Japanese/English/Nepali boundary rules (no mid-sentence cuts)
+- [x] Bounded sentence queue → Kokoro worker request-id protocol
+- [x] Ordered, non-overlapping playback starting before full response completes
+- [x] Cancellation at every stage; stale audio can never play after interruption
+- [x] Timings instrumentation: capture, STT, first token, completion, first audio, total, RAM
+- [x] Error handling for network/API/TTS failures without crashing
 
 ## Stage 5 — Wake word
 

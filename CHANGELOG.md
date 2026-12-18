@@ -6,6 +6,35 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-18 (Stage 4 — Streaming pipeline)
+
+- **Streaming replies and sentence-level speech.** Groq replies now stream via
+  `ChatProvider.stream_chat()` / `GroqProvider.stream_chat()` (cancellable,
+  closes the stream, maps errors, rejects empty responses) and are rendered as
+  incremental chat bubbles.
+- **Sentence buffer** (`app/ai/streaming.py`): Japanese, English and Nepali
+  sentence boundaries (closing quotes kept, decimals/abbreviations/initials
+  protected, newline splits, `max_chars` fallback) so speech never cuts
+  mid-sentence.
+- **Streaming voice pipeline:** provider deltas → sentence buffer → bounded
+  sentence queue → Kokoro worker (existing request-id/cancel protocol) →
+  bounded audio queue → ordered, non-overlapping playback that starts before
+  the full reply finishes.
+- **Cancellation everywhere:** Stop, barge-in, preemption and session end cancel
+  streaming/TTS cooperatively, delete queued/current WAV files and guarantee
+  stale audio never plays. Per-turn monotonic `turn_id`.
+- **Timing instrumentation:** one `TimingEvent` per turn (capture, STT, first
+  token, text completion, first audio, total, RAM, cancelled) forwarded by
+  `EngineBridge.timing`; Windows process-RAM sampling without extra
+  dependencies.
+- **Error handling:** mid-stream provider errors report `ErrorOccurred` and
+  clean up synthesized audio; TTS/playback errors keep the completed reply and
+  recover cleanly. Typed text-only turns still never speak or open the mic;
+  `speak=True` typed replies play without barge-in.
+- **Tests:** 240 passing (+22: sentence buffer, provider streaming,
+  `test_assistant_streaming.py`, UI delta append, UI↔engine streamed reply +
+  timing). Live Groq streaming smoke passed (9 deltas, first token 1.84 s).
+
 ### Added — 2026-12-17 (Stage 3.5 — Offline English ↔ Japanese translation)
 
 - Added a dedicated **Translation** workspace page (`app/interface/pages/translation_page.py`,

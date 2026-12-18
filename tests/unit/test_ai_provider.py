@@ -165,6 +165,171 @@ def test_groq_maps_unknown_errors_to_generic_provider_error():
         provider.complete([{"role": "user", "content": "hi"}])
 
 
+# --------------------------------------------------------------- streaming
+class _FakeStream:
+    def __init__(self, items, error=None, recorder=None):
+        self._items = list(items)
+        self._error = error
+        self._recorder = recorder
+        self.closed = False
+        self.yielded = 0
+
+    def __iter__(self):
+        for item in self._items:
+            if self._recorder is not None:
+                self._recorder.append(item)
+            if isinstance(item, Exception):
+                raise item
+            self.yielded += 1
+            yield item
+        if self._error is not None:
+            raise self._error
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeStreamCompletions:
+    def __init__(self, stream, recorder):
+        self._stream = stream
+        self._recorder = recorder
+
+    def create(self, **kwargs):
+        self._recorder.append(kwargs)
+        return self._stream
+
+
+def _fake_stream_client(chunks=None, *, stream_error=None, create_error=None):
+    created: list[tuple[str, float, int]] = []
+    kwargs_recorder: list[dict] = []
+    stream = _FakeStream(chunks or [], error=stream_error, recorder=None)
+
+    def factory(api_key, timeout, max_retries):
+        created.append((api_key, timeout, max_retries))
+        completions = _FakeStreamCompletions(stream, kwargs_recorder)
+        if create_error is not None:
+            completions.create = lambda **kwargs: (_ for _ in ()).throw(create_error)
+        return SimpleNamespace(
+            chat=SimpleNamespace(completions=completions),
+            _created=created,
+        )
+
+    return factory, created, kwargs_recorder, stream
+
+
+def _chunk(text):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+
+
+def test_groq_stream_chat_yields_deltas_with_stream_flag_and_closes():
+    chunks = [
+        _chunk("こん"),
+        SimpleNamespace(choices=[]),
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None))]),
+        _chunk("にちは"),
+        _chunk("。"),
+    ]
+    factory, created, kwargs_recorder, stream = _fake_stream_client(chunks)
+    provider = GroqProvider(api_key="test-key", client_factory=factory, timeout=7.0, max_retries=0)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
+
+    assert list(provider.stream_chat(messages)) == ["こん", "にちは", "。"]
+    assert created == [("test-key", 7.0, 0)]
+    assert kwargs_recorder[0]["model"] == "openai/gpt-oss-20b"
+    assert kwargs_recorder[0]["messages"] == messages
+    assert kwargs_recorder[0]["stream"] is True
+    assert stream.closed is True
+
+
+def test_groq_stream_chat_stops_on_cancel_and_closes_stream():
+    import threading
+
+    chunks = [_chunk("one "), _chunk("two "), _chunk("three")]
+    factory, created, _kwargs, stream = _fake_stream_client(chunks)
+    provider = GroqProvider(api_key="k", client_factory=factory)
+    cancel = threading.Event()
+    received = []
+    gen = provider.stream_chat([{"role": "user", "content": "hi"}], cancel_event=cancel)
+    try:
+        first = next(gen)
+        received.append(first)
+        cancel.set()
+        # The generator stops before consuming further chunks.
+        with pytest.raises(StopIteration):
+            next(gen)
+    finally:
+        gen.close()
+    assert received == ["one "]
+    assert stream.closed is True
+
+    # Cancelled before the generator is consumed -> nothing is yielded/called.
+    cancel2 = threading.Event()
+    cancel2.set()
+    factory2, created2, kwargs2, stream2 = _fake_stream_client([_chunk("never")])
+    provider2 = GroqProvider(api_key="k", client_factory=factory2)
+    assert list(provider2.stream_chat([{"role": "user", "content": "hi"}], cancel_event=cancel2)) == []
+    assert stream2.closed is False
+
+
+def test_groq_stream_chat_empty_stream_is_response_error():
+    factory, _created, _kwargs, stream = _fake_stream_client([])
+    provider = GroqProvider(api_key="k", client_factory=factory)
+    with pytest.raises(ProviderResponseError) as excinfo:
+        list(provider.stream_chat([{"role": "user", "content": "hi"}]))
+    assert "empty response" in str(excinfo.value).lower()
+    assert stream.closed is True
+
+
+def test_groq_stream_chat_maps_errors_and_closes_stream():
+    import groq
+    import httpx
+
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    rate = groq.RateLimitError("x", response=_Resp_with(429), body=None)
+    factory, _created, _kwargs, stream = _fake_stream_client([_chunk("partial")], stream_error=rate)
+    provider = GroqProvider(api_key="k", client_factory=factory)
+    received = []
+    with pytest.raises(ProviderRateLimitError):
+        for delta in provider.stream_chat([{"role": "user", "content": "hi"}]):
+            received.append(delta)
+    assert received == ["partial"]
+    assert stream.closed is True
+
+    factory2, _created2, _kwargs2, stream2 = _fake_stream_client(create_error=RuntimeError("boom"))
+    provider2 = GroqProvider(api_key="k", client_factory=factory2)
+    with pytest.raises(ProviderResponseError):
+        list(provider2.stream_chat([{"role": "user", "content": "hi"}]))
+    assert stream2.closed is False  # stream was never created
+
+
+def test_provider_default_stream_chat_falls_back_to_complete():
+    import threading
+
+    from app.ai.providers.base import ChatProvider
+
+    class LegacyProvider(ChatProvider):
+        name = "Legacy"
+
+        def __init__(self):
+            self.calls = 0
+
+        def is_configured(self):
+            return True
+
+        def complete(self, messages):
+            self.calls += 1
+            return "  legacy reply  "
+
+    provider = LegacyProvider()
+    assert list(provider.stream_chat([{"role": "user", "content": "hi"}])) == ["  legacy reply  "]
+    assert provider.calls == 1
+
+    cancel = threading.Event()
+    cancel.set()
+    assert list(provider.stream_chat([{"role": "user", "content": "hi"}], cancel_event=cancel)) == []
+    assert provider.calls == 1
+
+
 def _Resp_with(status: int):
     import httpx
 

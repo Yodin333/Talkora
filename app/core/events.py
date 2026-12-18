@@ -67,6 +67,26 @@ class ErrorOccurred:
     recoverable: bool = True
 
 
+@dataclass(frozen=True)
+class TimingEvent:
+    """Per-turn latency/memory instrumentation (Stage 4).
+
+    Durations are seconds relative to the start of the turn's provider request
+    (``None`` when the stage did not happen, e.g. speech on a text-only turn).
+    ``turn_id`` is monotonic across the engine's lifetime.
+    """
+
+    turn_id: int
+    capture_s: float | None = None
+    stt_s: float | None = None
+    first_token_s: float | None = None
+    text_complete_s: float | None = None
+    first_audio_s: float | None = None
+    total_s: float | None = None
+    ram_mb: float | None = None
+    cancelled: bool = False
+
+
 AssistantEvent = Union[
     StateChanged,
     UserUtterance,
@@ -74,4 +94,5 @@ AssistantEvent = Union[
     ReplyDelta,
     ReplyFinished,
     ErrorOccurred,
+    TimingEvent,
 ]

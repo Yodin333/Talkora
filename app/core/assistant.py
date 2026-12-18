@@ -1,39 +1,47 @@
-"""Assistant orchestrator: the Stage 3 voice + text state machine.
+"""Assistant orchestrator: the Stage 4 streaming voice + text state machine.
 
 Threading model
 ---------------
 * One worker thread (``assistant-worker``, daemon) owns the whole state
   machine. Public methods only enqueue small commands (or read shared state).
 * The worker never blocks for long without pumping commands: listening polls the
-  microphone queue, provider calls run on a short-lived helper thread polled
-  every ``poll_interval_s``, TTS synthesis is cancelled through an event, and
-  playback is polled while microphone chunks are still fed to the VAD (barge-in).
+  microphone queue, provider streaming and per-sentence TTS run on daemon helper
+  threads feeding bounded queues polled every ``poll_interval_s``, and playback
+  is polled while microphone chunks are still fed to the VAD (barge-in).
+* A monotonic turn id / per-turn cancellation view tags every reply; helpers
+  use cooperative events and any audio from a cancelled turn is dropped and
+  its temporary WAV deleted before it can play.
 * Events are plain dataclasses (:mod:`app.core.events`) delivered to listeners
   on the worker thread. The Qt layer (``app.interface.bridge``) converts them
   into queued signals — this module stays PySide6-free.
 
-Stage 3 flow (non-streaming, matching the existing prototype)
--------------------------------------------------------------
-* Voice turn: transcribe -> ``UserUtterance`` (history snapshot is taken
-  *before* the event) -> reply (``ReplyStarted``/``ReplyDelta``/``ReplyFinished``)
-  -> Kokoro synthesis -> playback with voice barge-in.
-* Text turn: reply only by default — plain text chat never speaks and never
-  opens the mic. With ``speak=True`` the typed reply is also synthesized and
-  played after ``ReplyFinished`` (Stop cancels it; the mic is never opened for
-  typed replies).
+Stage 4 flow (streaming, sentence-level speech)
+-----------------------------------------------
+* Provider ``stream_chat`` deltas are emitted as ``ReplyDelta`` events and fed
+  through :class:`app.ai.streaming.SentenceBuffer`. Completed sentences go to
+  a bounded queue -> Kokoro worker -> ordered, non-overlapping playback that
+  starts when the first sentence is ready (before the full reply finishes).
+* Voice turns play with barge-in; typed text-only turns never speak or open the
+  mic; ``send_text(..., speak=True)`` speaks after/before ``ReplyFinished``
+  without opening the mic. Stop/session-end/preemption cancel the stream and
+  pending speech; stale sentence audio can never play.
 * Errors are reported with user-safe messages via ``ErrorOccurred``; recoverable
-  reply/TTS/STT errors show the ERROR state for ``error_display_s`` seconds and
+  reply/TTS errors show the ERROR state for ``error_display_s`` seconds and
   then return to LISTENING (or IDLE for text-only turns). Failures that make
   listening impossible (missing API key, microphone cannot open) stay in ERROR
   until the session is restarted or stopped.
+* Each turn emits one :class:`TimingEvent` (capture/STT/first token/completion/
+  first audio/total/RAM).
 """
 
 from __future__ import annotations
 
+import itertools
 import logging
 import queue
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -41,6 +49,7 @@ import numpy as np
 
 from app.ai.prompts import DEFAULT_SYSTEM_PROMPT, build_messages
 from app.ai.providers.base import ChatProvider, ProviderError
+from app.ai.streaming import SentenceBuffer
 from app.voice.errors import TTSCancelled, VoiceError
 from app.voice.microphone import CHUNK_SIZE
 from app.voice.vad import DetectionSignal, SpeechDetector, VadConfig
@@ -53,10 +62,17 @@ from .events import (
     ReplyFinished,
     ReplyStarted,
     StateChanged,
+    TimingEvent,
     UserUtterance,
 )
+from .timing import sample_process_ram_mb
 
 logger = logging.getLogger(__name__)
+
+_DELTA_QUEUE_SIZE = 64
+_SENTENCE_QUEUE_SIZE = 8
+_AUDIO_QUEUE_SIZE = 4
+_MAX_PENDING_SENTENCES = 16
 
 _CMD_START = "start_session"
 _CMD_STOP = "stop_session"
@@ -80,6 +96,25 @@ def _copy_history(history: Sequence[dict] | None) -> list[dict]:
         if isinstance(item, dict):
             result.append({"role": str(item.get("role", "")), "content": str(item.get("content", ""))})
     return result
+
+
+class _TurnCancel:
+    """Cancellation view passed to turn helpers.
+
+    Combines the user-facing cancel event (Stop / preemption / session end)
+    with a barge-in event, so helper threads stop on any of them while the
+    barge-in capture phase can still distinguish an explicit Stop.
+    """
+
+    def __init__(self, external: threading.Event) -> None:
+        self._external = external
+        self._internal = threading.Event()
+
+    def is_set(self) -> bool:
+        return self._external.is_set() or self._internal.is_set()
+
+    def set_internal(self) -> None:
+        self._internal.set()
 
 
 class Assistant:
@@ -150,6 +185,9 @@ class Assistant:
         self._pending_restart = False
         self._active_cancel: threading.Event | None = None
         self._stop_requested = False
+        # Streaming turn state.
+        self._turn_ids = itertools.count(1)
+        self._last_capture_s: float | None = None
 
     # ------------------------------------------------------------- public API
     def add_listener(self, listener: Callable[[AssistantEvent], None]) -> None:
@@ -574,11 +612,14 @@ class Assistant:
             token = None
         cancel_ev = self._begin_reply()
         try:
-            status, reply = self._generate_reply(
-                None if regenerate else user_text, history, cancel_ev, token
+            status, _follow_up = self._run_stream_turn(
+                None if regenerate else user_text,
+                history,
+                speak=bool(speak),
+                cancel_ev=cancel_ev,
+                token=token,
+                allow_barge_in=False,
             )
-            if status == "ok" and speak and reply:
-                status = self._speak_text_reply(reply, cancel_ev, token)
         finally:
             self._end_reply()
         if status == "cancelled":
@@ -589,14 +630,126 @@ class Assistant:
         elif self._session_alive(token) and not self._muted:
             self._set_state(AssistantState.LISTENING)
 
-    def _generate_reply(
+    # --------------------------------------------------------- streaming turn
+    @staticmethod
+    def _queue_put(
+        q: "queue.Queue[Any]", item: Any, cancel: _TurnCancel, timeout: float = 0.05
+    ) -> bool:
+        """Bounded put that gives up as soon as the turn is cancelled."""
+        while not cancel.is_set():
+            try:
+                q.put(item, timeout=timeout)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _stream_provider_runner(
+        self,
+        messages: list[dict],
+        delta_q: "queue.Queue[tuple[str, Any]]",
+        cancel: _TurnCancel,
+    ) -> None:
+        try:
+            for delta in self._provider.stream_chat(messages, cancel_event=cancel):
+                if cancel.is_set():
+                    return
+                if not delta:
+                    continue
+                if not self._queue_put(delta_q, ("delta", str(delta)), cancel):
+                    return
+            if not cancel.is_set():
+                self._queue_put(delta_q, ("done", None), cancel)
+        except ProviderError as exc:
+            if not cancel.is_set():
+                self._queue_put(
+                    delta_q,
+                    ("error", str(exc) or "The AI request failed. Please try again."),
+                    cancel,
+                )
+        except Exception:
+            logger.exception("Unexpected provider error")
+            if not cancel.is_set():
+                self._queue_put(
+                    delta_q, ("error", "The AI request failed. Please try again."), cancel
+                )
+
+    def _stream_tts_runner(
+        self,
+        sentence_q: "queue.Queue[Any]",
+        audio_q: "queue.Queue[Any]",
+        cancel: _TurnCancel,
+        sentence_done: threading.Event,
+        tts_done: threading.Event,
+    ) -> None:
+        try:
+            while not cancel.is_set():
+                try:
+                    item = sentence_q.get(timeout=0.02)
+                except queue.Empty:
+                    if sentence_done.is_set() and sentence_q.empty():
+                        break
+                    continue
+                if item is None:
+                    continue
+                index, text = item
+                try:
+                    result = self._tts.synthesize(
+                        text,
+                        voice=self._voice,
+                        speed=self._speed,
+                        lang=self._tts_lang,
+                        cancel_event=cancel,
+                    )
+                except TTSCancelled:
+                    break
+                except VoiceError as exc:
+                    self._queue_put(
+                        audio_q,
+                        (
+                            "error",
+                            (index, str(exc) or "Speech generation failed. Please try again."),
+                        ),
+                        cancel,
+                    )
+                    break
+                except Exception:
+                    logger.exception("Unexpected speech generation error")
+                    self._queue_put(
+                        audio_q,
+                        ("error", (index, "Speech generation failed. Please try again.")),
+                        cancel,
+                    )
+                    break
+                if cancel.is_set():
+                    self._unlink_result(result)
+                    break
+                if not self._queue_put(audio_q, ("ok", (index, result)), cancel):
+                    self._unlink_result(result)
+                    break
+        finally:
+            tts_done.set()
+
+    def _run_stream_turn(
         self,
         user_text: str | None,
         history: list[dict],
+        *,
+        speak: bool,
         cancel_ev: threading.Event,
         token: threading.Event | None,
-    ) -> tuple[str, str | None]:
-        """Run one provider call. Returns (status, reply) with status ok/cancelled/ended/error."""
+        allow_barge_in: bool = False,
+        stt_s: float | None = None,
+        capture_s: float | None = None,
+    ) -> tuple[str, np.ndarray | None]:
+        """Run one reply turn: stream text, synthesize sentences, play in order.
+
+        Returns ``(status, follow_up)`` where status is ``ok`` / ``cancelled``
+        / ``ended`` / ``error`` / ``barge_in``; ``follow_up`` is the utterance
+        captured during a barge-in.
+        """
+        t0 = time.monotonic()
+        turn_id = next(self._turn_ids)
         self._set_state(AssistantState.THINKING)
         self._emit(ReplyStarted())
         messages = build_messages(
@@ -605,67 +758,366 @@ class Assistant:
             system_prompt=self._system_prompt,
             max_history=self._max_history,
         )
-        status, value = self._call_provider(messages, cancel_ev, token)
-        if status == "ok":
-            text = (value or "").strip()
-            if text:
-                self._emit(ReplyDelta(text))
-                self._emit(ReplyFinished(text, False))
-                return "ok", text
-            status, value = "error", "The AI returned an empty response. Please try again."
 
-        if status == "error":
-            message = value or "The AI request failed. Please try again."
+        cancel = _TurnCancel(cancel_ev)
+        delta_q: "queue.Queue[Any]" = queue.Queue(maxsize=_DELTA_QUEUE_SIZE)
+        sentence_q: "queue.Queue[Any]" = queue.Queue(maxsize=_SENTENCE_QUEUE_SIZE)
+        audio_q: "queue.Queue[Any]" = queue.Queue(maxsize=_AUDIO_QUEUE_SIZE)
+        sentence_done = threading.Event()
+        tts_done = threading.Event()
+        if not speak:
+            tts_done.set()
+
+        tts_thread: threading.Thread | None = None
+        if speak:
+            self._stop_translation_speech()
+            tts_thread = threading.Thread(
+                target=self._stream_tts_runner,
+                args=(sentence_q, audio_q, cancel, sentence_done, tts_done),
+                name="assistant-tts-stream",
+                daemon=True,
+            )
+            tts_thread.start()
+        provider_thread = threading.Thread(
+            target=self._stream_provider_runner,
+            args=(messages, delta_q, cancel),
+            name="assistant-provider",
+            daemon=True,
+        )
+        provider_thread.start()
+
+        buffer = SentenceBuffer()
+        accumulated: list[str] = []
+        full_text = ""
+        provider_finished = False
+        reply_finished = False
+        error_message: str | None = None
+        status: str | None = None
+        first_token_s: float | None = None
+        text_complete_s: float | None = None
+        first_audio_s: float | None = None
+        pending_sentences: "deque[tuple[int, str]]" = deque()
+        sentence_total = 0
+        next_expected_audio = 0
+        audio_items: dict[int, tuple[str, Any]] = {}
+        current_audio: tuple[int, Path] | None = None
+        play_started_at = 0.0
+        saw_playing = False
+        speaking_announced = False
+        speech_pending_ticks = 0
+        barge_in_follow_up: np.ndarray | None = None
+        detector = self._detector if allow_barge_in else None
+        first_play_prepared = False
+
+        def enqueue_sentence(text: str) -> None:
+            nonlocal sentence_total
+            cleaned = text.strip()
+            if not cleaned:
+                return
+            pending_sentences.append((sentence_total, cleaned))
+            sentence_total += 1
+
+        def pump_sentences() -> None:
+            while pending_sentences and not sentence_q.full():
+                try:
+                    sentence_q.put_nowait(pending_sentences[0])
+                except queue.Full:
+                    break
+                pending_sentences.popleft()
+
+        def cleanup_audio() -> None:
+            nonlocal current_audio
+            try:
+                self._audio.stop_playback()
+            except Exception:
+                pass
+            if current_audio is not None:
+                self._unlink_path(current_audio[1])
+                current_audio = None
+            for kind, payload in list(audio_items.values()):
+                if kind == "ok":
+                    self._unlink_result(payload)
+            audio_items.clear()
+            while True:
+                try:
+                    kind, (idx, payload) = audio_q.get_nowait()
+                except queue.Empty:
+                    break
+                if kind == "ok":
+                    self._unlink_result(payload)
+
+        def partial_text() -> str:
+            return "".join(accumulated).strip()
+
+        try:
+            while True:
+                self._pump_commands()
+                if not self._session_alive(token):
+                    status = "ended"
+                    break
+                if cancel_ev.is_set():
+                    status = "cancelled"
+                    break
+
+                if speak:
+                    pump_sentences()
+
+                # 1. Drain provider events (back-pressured by pending sentences).
+                while len(pending_sentences) < _MAX_PENDING_SENTENCES:
+                    try:
+                        kind, payload = delta_q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if kind == "delta" and not provider_finished:
+                        if first_token_s is None:
+                            first_token_s = time.monotonic() - t0
+                        accumulated.append(payload)
+                        self._emit(ReplyDelta(payload))
+                        if speak:
+                            for sentence in buffer.push(payload):
+                                enqueue_sentence(sentence)
+                            pump_sentences()
+                    elif kind == "done" and not provider_finished:
+                        provider_finished = True
+                        text_complete_s = time.monotonic() - t0
+                        full_text = "".join(accumulated).strip()
+                        if not full_text:
+                            error_message = (
+                                "The AI returned an empty response. Please try again."
+                            )
+                            sentence_done.set()
+                            cancel.set_internal()
+                            break
+                        if speak:
+                            tail = buffer.flush()
+                            if tail:
+                                enqueue_sentence(tail)
+                            pump_sentences()
+                            sentence_done.set()
+                        self._emit(ReplyFinished(full_text, False))
+                        reply_finished = True
+                    elif kind == "error" and not provider_finished:
+                        provider_finished = True
+                        error_message = str(
+                            payload or "The AI request failed. Please try again."
+                        )
+                        sentence_done.set()
+                        cancel.set_internal()
+                        break
+
+                if error_message:
+                    status = "error"
+                    break
+
+                if (
+                    speak
+                    and self._state is AssistantState.THINKING
+                    and sentence_total > 0
+                    and (provider_finished or speech_pending_ticks >= 1)
+                ):
+                    self._set_state(AssistantState.GENERATING_SPEECH)
+                if speak and sentence_total > 0 and not provider_finished:
+                    speech_pending_ticks += 1
+
+                # 2. Speech results and ordered, non-overlapping playback.
+                if speak:
+                    while True:
+                        try:
+                            kind, (idx, payload) = audio_q.get_nowait()
+                        except queue.Empty:
+                            break
+                        if idx < next_expected_audio:
+                            if kind == "ok":
+                                self._unlink_result(payload)
+                            continue
+                        if kind == "error":
+                            error_message = str(
+                                payload or "Speech generation failed. Please try again."
+                            )
+                            status = "error"
+                            break
+                        audio_items[idx] = (kind, payload)
+                    if status == "error":
+                        break
+
+                    if current_audio is None and next_expected_audio in audio_items:
+                        kind, payload = audio_items.pop(next_expected_audio)
+                        if kind == "error":
+                            error_message = str(
+                                payload or "Speech generation failed. Please try again."
+                            )
+                            status = "error"
+                            break
+                        idx = next_expected_audio
+                        next_expected_audio += 1
+                        if cancel_ev.is_set() or not self._session_alive(token):
+                            self._unlink_result(payload)
+                            status = "cancelled" if cancel_ev.is_set() else "ended"
+                            break
+                        path = Path(payload.path)
+                        if self._state is AssistantState.THINKING:
+                            self._set_state(AssistantState.GENERATING_SPEECH)
+                        if allow_barge_in and not first_play_prepared:
+                            detector = self._detector
+                            self._vad.reset()
+                            if detector is not None:
+                                detector.reset()
+                            try:
+                                self._audio.flush_input()
+                            except Exception:
+                                pass
+                            first_play_prepared = True
+                        if not speaking_announced:
+                            speaking_announced = True
+                            first_audio_s = time.monotonic() - t0
+                            self._set_state(AssistantState.SPEAKING)
+                        try:
+                            self._audio.play_file(path)
+                        except VoiceError as exc:
+                            self._unlink_result(payload)
+                            error_message = (
+                                str(exc) or "Could not play audio through the speaker."
+                            )
+                            status = "error"
+                            break
+                        except Exception:
+                            logger.exception("Unexpected audio playback error")
+                            self._unlink_result(payload)
+                            error_message = (
+                                "Could not play audio through the speaker. "
+                                "Check the output device."
+                            )
+                            status = "error"
+                            break
+                        current_audio = (idx, path)
+                        play_started_at = time.monotonic()
+                        saw_playing = False
+
+                    if current_audio is not None:
+                        now = time.monotonic()
+                        if self._audio.is_playing():
+                            saw_playing = True
+                        elif saw_playing or (now - play_started_at) > 0.12:
+                            self._unlink_path(current_audio[1])
+                            current_audio = None
+                        if current_audio is not None and allow_barge_in:
+                            if self._muted:
+                                self._close_mic_for_mute()
+                            else:
+                                if not self._audio.input_active():
+                                    try:
+                                        self._ensure_mic_open()
+                                    except VoiceError as exc:
+                                        error_message = str(exc) or (
+                                            "Could not open the microphone."
+                                        )
+                                        status = "error"
+                                        break
+                                chunk = self._audio.read_chunk(timeout=self._sleep_s)
+                                if chunk is not None and detector is not None:
+                                    probability = self._vad.probability(chunk)
+                                    signal = detector.feed(probability, chunk)
+                                    if signal is DetectionSignal.SPEECH_STARTED:
+                                        # Barge-in: stop generation/playback at once
+                                        # and capture the new utterance from its first
+                                        # chunk with the same detector.
+                                        cancel.set_internal()
+                                        try:
+                                            self._audio.stop_playback()
+                                        except Exception:
+                                            pass
+                                        self._unlink_path(current_audio[1])
+                                        current_audio = None
+                                        self._set_state(AssistantState.INTERRUPTED)
+                                        capture, follow_up = self._capture_barge_in(
+                                            cancel_ev, token, time.monotonic()
+                                        )
+                                        if capture == "ended":
+                                            status = "ended"
+                                        elif capture == "cancelled":
+                                            status = "cancelled"
+                                        elif capture == "utterance":
+                                            status = "barge_in"
+                                            barge_in_follow_up = follow_up
+                                        else:
+                                            status = "ok"
+                                        break
+                    if status is not None:
+                        break
+
+                    # 3. Done when provider, TTS and playback have all finished.
+                    if reply_finished and not error_message:
+                        if (
+                            sentence_done.is_set()
+                            and tts_done.is_set()
+                            and not pending_sentences
+                            and sentence_q.empty()
+                            and next_expected_audio >= sentence_total
+                            and current_audio is None
+                            and not audio_items
+                        ):
+                            status = "ok"
+                            break
+                else:
+                    if reply_finished:
+                        status = "ok"
+                        break
+
+                time.sleep(self._sleep_s)
+        finally:
+            # Always stop helper work and drop any unplayed sentence audio so
+            # a cancelled/superseded turn can never reach the speaker later.
+            cancel.set_internal()
+            sentence_done.set()
+            if tts_thread is not None:
+                tts_thread.join(timeout=0.5)
+            cleanup_audio()
+
+        total_s = time.monotonic() - t0
+        self._emit(
+            TimingEvent(
+                turn_id=turn_id,
+                capture_s=capture_s,
+                stt_s=stt_s,
+                first_token_s=first_token_s,
+                text_complete_s=text_complete_s,
+                first_audio_s=first_audio_s,
+                total_s=total_s,
+                ram_mb=sample_process_ram_mb(),
+                cancelled=(status != "ok"),
+            )
+        )
+
+        if status == "error" or error_message:
+            message = error_message or "The AI request failed. Please try again."
             self._active_cancel = None
             self._emit(ErrorOccurred(message, True))
-            self._emit(ReplyFinished("", True))
+            if not reply_finished:
+                self._emit(ReplyFinished("", True))
             self._set_state(AssistantState.ERROR, message)
             self._wait(self._error_display_s, token)
             return "error", None
 
-        # Cancelled by Stop (status == "cancelled") or ended by session stop/shutdown.
-        self._emit(ReplyFinished("", True))
-        if status == "cancelled" and self._session_alive(token):
+        if status == "cancelled":
+            if not reply_finished:
+                self._emit(ReplyFinished(partial_text(), True))
             return "cancelled", None
-        return "ended", None
 
-    def _call_provider(
-        self,
-        messages: list[dict],
-        cancel_ev: threading.Event,
-        token: threading.Event | None,
-    ) -> tuple[str, str | None]:
-        result_q: queue.Queue[tuple[str, str]] = queue.Queue(maxsize=1)
+        if status == "ended":
+            if not reply_finished:
+                self._emit(ReplyFinished(partial_text(), True))
+            return "ended", None
 
-        def runner() -> None:
-            try:
-                text = self._provider.complete(messages)
-            except ProviderError as exc:
-                result_q.put(("error", str(exc) or "The AI request failed. Please try again."))
-            except Exception:
-                logger.exception("Unexpected provider error")
-                result_q.put(("error", "The AI request failed. Please try again."))
-            else:
-                result_q.put(("ok", str(text or "")))
+        if status == "barge_in":
+            if not reply_finished:
+                self._emit(ReplyFinished(partial_text(), True))
+            return "barge_in", barge_in_follow_up
 
-        thread = threading.Thread(target=runner, name="assistant-provider", daemon=True)
-        thread.start()
-
-        while True:
-            self._pump_commands()
-            if not self._session_alive(token):
-                return "ended", None
-            if cancel_ev.is_set():
-                return ("cancelled" if self._stop_requested else "ended"), None
-            try:
-                status, value = result_q.get(timeout=self._poll_interval_s)
-            except queue.Empty:
-                continue
-            if not self._session_alive(token):
-                return "ended", None
-            if cancel_ev.is_set():
-                return ("cancelled" if self._stop_requested else "ended"), None
-            return status, value
+        if not reply_finished:
+            # Defensive: never return a successful-looking turn without finish.
+            self._emit(ReplyFinished(partial_text(), True))
+            return "ended", None
+        return "ok", None
 
     # ----------------------------------------------------------- voice session
     def _run_session(self) -> None:
@@ -700,6 +1152,7 @@ class Assistant:
         detector = self._detector
         assert detector is not None
         muted_applied = False
+        speech_started_at: float | None = None
         while True:
             self._pump_commands()
             if not self._session_alive(token):
@@ -735,19 +1188,32 @@ class Assistant:
             probability = self._vad.probability(chunk)
             signal = detector.feed(probability, chunk)
             if signal is DetectionSignal.SPEECH_STARTED:
+                speech_started_at = time.monotonic()
                 self._set_state(AssistantState.SPEECH_DETECTED)
             elif signal is DetectionSignal.SPEECH_TOO_SHORT:
+                speech_started_at = None
                 self._vad.reset()
                 self._set_state(AssistantState.LISTENING, "Microphone muted" if self._muted else "")
             elif signal is DetectionSignal.SPEECH_ENDED:
+                capture_s = (
+                    time.monotonic() - speech_started_at
+                    if speech_started_at is not None
+                    else None
+                )
+                speech_started_at = None
                 audio, _duration = detector.take_utterance()
                 self._vad.reset()
                 follow_up: np.ndarray | None = audio
+                next_capture_s = capture_s
                 while follow_up is not None:
                     self._pump_commands()
                     if not self._session_alive(token) or self._muted:
                         break
-                    follow_up = self._process_voice_utterance(follow_up, token)
+                    self._last_capture_s = None
+                    follow_up = self._process_voice_utterance(
+                        follow_up, token, next_capture_s
+                    )
+                    next_capture_s = self._last_capture_s
                 if not self._session_alive(token):
                     return
                 self._flush_after_turn()
@@ -785,12 +1251,18 @@ class Assistant:
             detector.reset()
         self._vad.reset()
 
-    def _process_voice_utterance(self, audio: np.ndarray, token: threading.Event) -> np.ndarray | None:
+    def _process_voice_utterance(
+        self,
+        audio: np.ndarray,
+        token: threading.Event,
+        capture_s: float | None = None,
+    ) -> np.ndarray | None:
         """Transcribe, reply and speak one utterance.
 
         Returns the follow-up utterance audio captured by barge-in, or ``None``.
         """
         self._set_state(AssistantState.TRANSCRIBING)
+        stt_started = time.monotonic()
         try:
             result = self._stt.transcribe(audio)
         except VoiceError as exc:
@@ -800,6 +1272,7 @@ class Assistant:
             logger.exception("Unexpected transcription error")
             self._fail_and_wait("Speech recognition failed. Please try again.", token)
             return None
+        stt_s = time.monotonic() - stt_started
 
         text = (getattr(result, "text", "") or "").strip()
         if not text:
@@ -814,21 +1287,16 @@ class Assistant:
         outcome = "ok"
         follow_up: np.ndarray | None = None
         try:
-            status, reply = self._generate_reply(text, history, cancel_ev, token)
-            if status != "ok":
-                outcome = status
-            else:
-                self._set_state(AssistantState.GENERATING_SPEECH)
-                self._stop_translation_speech()
-                tts_status, tts_value = self._synthesize_with_cancel(reply, cancel_ev, token)
-                if tts_status == "ok":
-                    outcome, follow_up = self._play_with_barge_in(tts_value, cancel_ev, token)
-                elif tts_status == "error":
-                    self._active_cancel = None
-                    self._fail_and_wait(str(tts_value), token)
-                    outcome = "error"
-                else:
-                    outcome = tts_status  # "cancelled" or "ended"
+            outcome, follow_up = self._run_stream_turn(
+                text,
+                history,
+                speak=True,
+                cancel_ev=cancel_ev,
+                token=token,
+                allow_barge_in=True,
+                stt_s=stt_s,
+                capture_s=capture_s,
+            )
         finally:
             self._end_reply()
 
@@ -838,66 +1306,14 @@ class Assistant:
             return follow_up
         return None
 
-    def _synthesize_with_cancel(
-        self, text: str, cancel_ev: threading.Event, token: threading.Event
-    ) -> tuple[str, Any]:
-        """Run TTS on a helper thread so Stop / session end stay responsive.
-
-        Returns (status, value) with status ``ok`` (value = TTSResult),
-        ``error`` (value = user-safe message), ``cancelled`` or ``ended``.
-        """
-        result_q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
-
-        def runner() -> None:
-            try:
-                result = self._tts.synthesize(
-                    text,
-                    voice=self._voice,
-                    speed=self._speed,
-                    lang=self._tts_lang,
-                    cancel_event=cancel_ev,
-                )
-            except TTSCancelled:
-                result_q.put(("cancelled", None))
-            except VoiceError as exc:
-                result_q.put(("error", str(exc) or "Speech generation failed. Please try again."))
-            except Exception:
-                logger.exception("Unexpected speech generation error")
-                result_q.put(("error", "Speech generation failed. Please try again."))
-            else:
-                result_q.put(("ok", result))
-
-        thread = threading.Thread(target=runner, name="assistant-tts-request", daemon=True)
-        thread.start()
-
-        while True:
-            self._pump_commands()
-            if not self._session_alive(token):
-                cancel_ev.set()
-                self._discard_late_result(result_q)
-                return "ended", None
-            if cancel_ev.is_set():
-                if self._stop_requested and self._session_alive(token):
-                    self._discard_late_result(result_q)
-                    return "cancelled", None
-                self._discard_late_result(result_q)
-                return "ended", None
-            try:
-                status, value = result_q.get(timeout=self._poll_interval_s)
-            except queue.Empty:
-                continue
-            if status == "ok" and cancel_ev.is_set():
-                self._unlink_result(value)
-                return ("cancelled" if self._stop_requested else "ended"), None
-            return status, value
-
-    def _discard_late_result(self, result_q: "queue.Queue[tuple[str, Any]]") -> None:
-        try:
-            status, value = result_q.get_nowait()
-        except queue.Empty:
+    @staticmethod
+    def _unlink_path(path: Any) -> None:
+        if path is None:
             return
-        if status == "ok":
-            self._unlink_result(value)
+        try:
+            Path(path).unlink(missing_ok=True)
+        except Exception:
+            pass
 
     @staticmethod
     def _unlink_result(result: Any) -> None:
@@ -909,130 +1325,13 @@ class Assistant:
         except Exception:
             pass
 
-    # ------------------------------------------------- spoken typed replies
-    def _speak_text_reply(self, text: str, cancel_ev: threading.Event, token: threading.Event | None) -> str:
-        """Synthesize and play a typed reply; the microphone is never opened."""
-        self._set_state(AssistantState.GENERATING_SPEECH)
-        self._stop_translation_speech()
-        tts_status, tts_value = self._synthesize_with_cancel(text, cancel_ev, token)
-        if tts_status == "error":
-            self._active_cancel = None
-            self._fail_and_wait(str(tts_value), token)
-            return "error"
-        if tts_status != "ok":
-            return tts_status  # "cancelled" or "ended"
-        return self._play_text_audio(tts_value, cancel_ev, token)
-
-    def _play_text_audio(self, tts_result: Any, cancel_ev: threading.Event, token: threading.Event | None) -> str:
-        """Play a synthesized typed reply to the end or until Stop/shutdown."""
-        path = Path(tts_result.path)
-        self._set_state(AssistantState.SPEAKING)
-        try:
-            try:
-                self._audio.play_file(path)
-            except VoiceError as exc:
-                self._active_cancel = None
-                self._fail_and_wait(str(exc), token)
-                return "error"
-            started = time.monotonic()
-            saw_playing = False
-            while True:
-                self._pump_commands()
-                if not self._session_alive(token):
-                    return "ended"
-                if cancel_ev.is_set():
-                    return "cancelled"
-                if self._audio.is_playing():
-                    saw_playing = True
-                elif saw_playing or (time.monotonic() - started) > 0.12:
-                    return "ok"
-                time.sleep(self._sleep_s)
-        finally:
-            try:
-                self._audio.stop_playback()
-            except Exception:
-                pass
-            try:
-                path.unlink(missing_ok=True)
-            except Exception:
-                pass
-
     # ------------------------------------------------------- playback / barge-in
-    def _play_with_barge_in(self, tts_result: Any, cancel_ev: threading.Event, token: threading.Event) -> tuple[str, np.ndarray | None]:
-        path = Path(tts_result.path)
-        self._set_state(AssistantState.SPEAKING)
-        detector = self._detector
-        self._vad.reset()
-        if detector is not None:
-            detector.reset()
-        try:
-            try:
-                self._audio.flush_input()
-                self._audio.play_file(path)
-            except VoiceError as exc:
-                self._active_cancel = None
-                self._fail_and_wait(str(exc), token)
-                return "error", None
-
-            started = time.monotonic()
-            saw_playing = False
-            while True:
-                self._pump_commands()
-                if not self._session_alive(token):
-                    return "ended", None
-                if cancel_ev.is_set():
-                    return "cancelled", None
-                playing = self._audio.is_playing()
-                if playing:
-                    saw_playing = True
-                elif saw_playing or (time.monotonic() - started) > 0.12:
-                    return "ok", None
-                if self._muted:
-                    self._close_mic_for_mute()
-                    time.sleep(self._sleep_s)
-                    continue
-                if not self._audio.input_active():
-                    try:
-                        self._ensure_mic_open()
-                    except VoiceError as exc:
-                        self._active_cancel = None
-                        self._fail_and_wait(str(exc), token)
-                        return "error", None
-                chunk = self._audio.read_chunk(timeout=self._sleep_s)
-                if chunk is None:
-                    continue
-                if detector is None:
-                    continue
-                probability = self._vad.probability(chunk)
-                signal = detector.feed(probability, chunk)
-                if signal is DetectionSignal.SPEECH_STARTED:
-                    # Barge-in: stop speaking immediately and keep capturing the
-                    # new utterance from its start with the same detector.
-                    try:
-                        self._audio.stop_playback()
-                    except Exception:
-                        pass
-                    self._set_state(AssistantState.INTERRUPTED)
-                    capture, follow_up = self._capture_barge_in(cancel_ev, token)
-                    if capture == "ended":
-                        return "ended", None
-                    if capture == "cancelled":
-                        return "cancelled", None
-                    if capture == "utterance":
-                        return "barge_in", follow_up
-                    # Too short or aborted (e.g. muted): nothing more to play.
-                    return "ok", None
-        finally:
-            try:
-                self._audio.stop_playback()
-            except Exception:
-                pass
-            try:
-                path.unlink(missing_ok=True)
-            except Exception:
-                pass
-
-    def _capture_barge_in(self, cancel_ev: threading.Event, token: threading.Event) -> tuple[str, np.ndarray | None]:
+    def _capture_barge_in(
+        self,
+        cancel_ev: threading.Event,
+        token: threading.Event,
+        speech_started_at: float | None = None,
+    ) -> tuple[str, np.ndarray | None]:
         """Capture the interrupting utterance until silence. Returns (state, audio)."""
         detector = self._detector
         while True:
@@ -1052,11 +1351,19 @@ class Assistant:
                 return "aborted", None
             probability = self._vad.probability(chunk)
             signal = detector.feed(probability, chunk)
-            if signal is DetectionSignal.SPEECH_ENDED:
+            if signal is DetectionSignal.SPEECH_STARTED:
+                speech_started_at = time.monotonic()
+            elif signal is DetectionSignal.SPEECH_ENDED:
+                self._last_capture_s = (
+                    time.monotonic() - speech_started_at
+                    if speech_started_at is not None
+                    else None
+                )
                 audio, _duration = detector.take_utterance()
                 self._vad.reset()
                 return "utterance", audio
-            if signal is DetectionSignal.SPEECH_TOO_SHORT:
+            elif signal is DetectionSignal.SPEECH_TOO_SHORT:
+                self._last_capture_s = None
                 self._vad.reset()
                 return "too_short", None
 
