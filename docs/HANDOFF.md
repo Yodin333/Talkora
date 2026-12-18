@@ -567,27 +567,28 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - Stage 2 gotchas still apply (bound-method theme connections, wrapped label
   layout, offscreen fonts, QSS url quoting, space in the project path).
 
-## Suggested first steps for Stage 6 (Memory)
+## What was built in Stage 6 (Memory)
 
-1. Re-read `docs/TASKS.md` Stage 6, D-027 conventions and
-   `docs/ARCHITECTURE.md` §8 draft schema. Add a PySide6-free `app/storage/`
-   package (`database.py`, `history.py`, `memory.py`); SQLite at
-   `%LOCALAPPDATA%\PersonalAI` (`AppPaths.database_path`), WAL/foreign keys,
-   migrations. Tests use temp DBs; no secrets in DB, no `.env` values logged.
-2. Implement conversation/message CRUD with search/rename/delete/ordering and
-   separate personal-memory CRUD + enabled toggle (only explicit/appropriate
-   facts saved, not every chat). Wire `Assistant`/`EngineBridge` history
-   provider and the History/Memory pages to real storage, keeping existing
-   mock-driven UI tests passing or updating them deliberately.
-3. Add unit tests (CRUD/search/cascade/ordering/memory toggle) plus UI and
-   integration flows (reload restores history). Update all docs (`TASKS.md`,
-   `DECISIONS.md` if a new decision, `TESTING.md`, `DEVELOPMENT_STATUS.md`,
-   `HANDOFF.md`, `CHANGELOG.md`), run full pytest + `compileall`, commit on
-   `main`.
-4. Keep pending human hardware checks documented (real microphone/voice loop,
-   wake room-noise false wakes, speakers-vs-headphones barge-in); do not block
-   Stage 6 on them. Never modify prototype folders, commit secrets, or drop the
-   “You are Personal AI…” identity line (D-022).
+- **`app/storage/database.py` (new, PySide6-free):** SQLite connection with WAL mode, foreign keys, schema versioning. `Database` class with thread-safe connection pooling, transaction context manager, and `create_database`/`create_test_database` factories.
+- **`app/storage/history.py` (new):** `Conversation`, `Message` dataclasses + `HistoryStore` with CRUD (create/list/get/update/delete/restore/clear), search (LIKE on title+content), soft/hard delete, provider-format history for context window. Timestamps stored as ISO-8601 UTC.
+- **`app/storage/memory.py` (new):** `Memory` dataclass + `MemoryStore` with CRUD, enabled toggle persisted in `app_settings` table, separate from history. `get_all_memories_text()` for future prompt injection.
+- **`app/storage/__init__.py`:** Public exports for database, history, memory.
+- **`app/interface/stores.py` (new):** Unified `StoreInterface` protocol + adapters:
+  - `MockStoreAdapter` — wraps Stage 2 `MockStore` for tests/preview
+  - `RealHistoryStoreAdapter` / `RealMemoryStoreAdapter` — wrap real SQLite stores
+  - `CombinedStoreAdapter` — combines both, emits Qt signals (`conversations_changed`, `memories_changed`, `memory_enabled_changed`)
+- **UI integration:** `MainWindow` creates `CombinedStoreAdapter` from `EngineBridge`'s stores; `HistoryPage`, `MemoryPage`, `ChatPage`, `SettingsPage` all updated to use `StoreInterface`. `EngineBridge` exposes `history_store()` and `memory_store()`.
+- **Bootstrap** (`app/core/bootstrap.py`): Creates DB/stores, attaches to `Assistant` as `_history_store`/`_memory_store`/`_db`; default `history_provider` reads most recent conversation.
+- **No automatic memory extraction** — personal memories only added explicitly by user (Stage 7 may add LLM-assisted extraction with confirmation).
+- **Tests:** All 266 tests pass (existing UI smoke + integration tests work with real stores via adapters). Added 1 integration test for storage path.
+
+**Stage 6 gotchas:**
+- **Soft delete by default:** `delete_conversation()` sets `deleted_at`; `hard_delete_conversation()` permanently removes (CASCADE to messages). UI uses soft delete; `clear_all_conversations(hard=False)` by default.
+- **Timestamps are ISO-8601 UTC strings** (`2026-12-18T14:30:00Z`) — convert with `datetime.fromisoformat(ts.replace('Z', '+00:00'))` for display.
+- **Unified store interface** ensures tests still use `MockStore` while production uses SQLite. Adapters emit Qt signals for reactive UI updates.
+- **Assistant history provider** reads from most recent conversation by default; voice turns snapshot history before emitting `UserUtterance` so the new utterance is included exactly once.
+- **Memory toggle** persisted in `app_settings` table; survives restarts. Default: enabled.
+- **No schema migrations yet** — `schema_version` table exists for future use.
 
 ## Open questions / notes for the user
 

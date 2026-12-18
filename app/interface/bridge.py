@@ -5,6 +5,8 @@ events (emitted on the worker thread) into Qt signals — Qt queues them to the
 GUI thread automatically — and forwards UI commands to the Assistant. It also
 owns the conversation history snapshot the engine reads for voice turns
 (thread-safe, so the worker can take a snapshot at any time).
+
+Stage 6: Exposes HistoryStore and MemoryStore for persistent storage access.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from app.core.events import (
     WakeStateChanged,
     WakeWordDetected,
 )
+from app.storage import HistoryStore, MemoryStore
 from app.voice.wake_word import wake_phrase_choices
 from app.translation.language_detector import LANGUAGES, SUPPORTED_PAIRS
 from app.translation.translation_manager import (
@@ -72,6 +75,9 @@ class EngineBridge(QObject):
         self._history_lock = threading.Lock()
         self._history: list[dict[str, str]] = []
         self._translation = getattr(assistant, "translation", None)
+        # Stage 6: History and Memory stores (attached by bootstrap)
+        self._history_store: HistoryStore | None = getattr(assistant, "_history_store", None)
+        self._memory_store: MemoryStore | None = getattr(assistant, "_memory_store", None)
 
         assistant.add_listener(self._on_event)
         setter = getattr(assistant, "set_history_provider", None)
@@ -205,6 +211,13 @@ class EngineBridge(QObject):
     @staticmethod
     def wake_phrase_choices() -> tuple[tuple[str, str], ...]:
         return wake_phrase_choices()
+
+    # ------------------------------------------------------------- storage (Stage 6)
+    def history_store(self) -> HistoryStore | None:
+        return self._history_store
+
+    def memory_store(self) -> MemoryStore | None:
+        return self._memory_store
 
     # ------------------------------------------------------------- history
     def set_history(self, history: Sequence[dict]) -> None:

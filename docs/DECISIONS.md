@@ -621,3 +621,25 @@ Scope added after Stage 4 review (2026-12-18); Stage 5 (wake word) and Stage 6
   Nepali speech are still to be checked manually. No echo cancellation:
   speaker playback can be picked up by the mic on open speakers (headphones
   recommended; same caveat as barge-in D-019).
+
+## D-029 - Stage 6 memory: SQLite conversation history + personal memory, unified store interface
+
+**Date:** 2026-12-18 · **Status:** Accepted
+
+**Scope:** Persistent storage for conversation history and personal memory (Stage 6).
+
+**Design decisions:**
+
+- **SQLite with WAL mode** (`database.py`): Single file at `%LOCALAPPDATA%\PersonalAI\personal_ai.db`. WAL enables concurrent reads during writes. Foreign keys enforced. Schema version table for future migrations.
+- **Schema** (from ARCHITECTURE.md §8):
+  - `conversations`: id, title, created_at, updated_at, deleted_at (soft delete)
+  - `messages`: id, conversation_id FK (CASCADE), role, content, modality, language, created_at, meta_json
+  - `memories`: id, content, created_at, updated_at
+  - `app_settings`: key/value_json (stores memory_enabled toggle)
+- **HistoryStore** (`history.py`): CRUD for conversations/messages, search (LIKE on title+content), soft/hard delete, provider-format history for Assistant context window.
+- **MemoryStore** (`memory.py`): CRUD for personal memories, enabled toggle (persisted in app_settings), separate from history.
+- **Unified StoreInterface** (`app/interface/stores.py`): Protocol + adapters so UI pages work with both MockStore (tests) and real stores (production). Adapters emit Qt signals (`conversations_changed`, `memories_changed`, `memory_enabled_changed`) for reactive UI.
+- **UI wiring**: `MainWindow` creates `CombinedStoreAdapter` from bridge's stores; `HistoryPage`, `MemoryPage`, `ChatPage`, `SettingsPage` all use the unified interface. `EngineBridge` exposes `history_store()` and `memory_store()`.
+- **Bootstrap**: `create_assistant()` creates DB, stores, attaches to Assistant; default history provider reads most recent conversation.
+- **No automatic memory extraction**: Personal memories are only added explicitly by user (Stage 6); Stage 7 may add LLM-assisted extraction with confirmation.
+- **Tests**: Existing UI smoke/integration tests pass with real stores; MockStoreAdapter preserves test behavior.

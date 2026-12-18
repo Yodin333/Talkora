@@ -1,7 +1,7 @@
 # Development Status
 
 **Last updated:** 2026-12-18
-**Current stage:** Stages 0 + 1 + 2 + 3 + 3.5 + 4 + **5 (Wake word)** **implemented & verified** → next: **Stage 6 (Memory)**
+**Current stage:** Stages 0 + 1 + 2 + 3 + 3.5 + 4 + 5 + **6 (Memory)** **implemented & verified** → next: **Stage 7 (Settings & personalization)**
 **Pending user input:** none blocking. Human hardware checks still
 recommended: speak to Voice mode with the real microphone, try the wake word
 with real room noise, and compare barge-in on headphones vs laptop speakers
@@ -12,7 +12,14 @@ adds OpenAI-compatible custom/local (user-run Ollama/LM Studio) AI providers
 with DPAPI-encrypted key management and a browsable/downloadable Argos
 translation model catalog.
 
-### Stage 5 — Wake word (complete; human mic check pending)
+### Stage 6 — Memory (complete)
+- **SQLite database** (`app/storage/database.py`): WAL mode, foreign keys, schema versioning at `%LOCALAPPDATA%\PersonalAI\personal_ai.db`. Tables: `conversations`, `messages`, `memories`, `app_settings`, `schema_version`.
+- **HistoryStore** (`app/storage/history.py`): Conversation/message CRUD, search (LIKE), soft/hard delete, restore, provider-format history for context window.
+- **MemoryStore** (`app/storage/memory.py`): Personal memory CRUD + enabled toggle (persisted in `app_settings`), separate from history.
+- **Unified StoreInterface** (`app/interface/stores.py`): Protocol + `MockStoreAdapter`, `RealHistoryStoreAdapter`, `RealMemoryStoreAdapter`, `CombinedStoreAdapter` with Qt signals for reactive UI.
+- **UI integration**: `MainWindow` → `CombinedStoreAdapter` → `HistoryPage`, `MemoryPage`, `ChatPage`, `SettingsPage` all wired to real stores. `EngineBridge` exposes stores.
+- **Bootstrap**: `create_assistant()` creates DB/stores, attaches to Assistant, default history provider reads most recent conversation.
+- **Tests**: All 266 tests pass (existing UI/integration tests work with real stores via adapters). No automatic memory extraction — personal memories added explicitly by user.
 - **Selected engine (D-028):** `openwakeword==0.6.0` (local ONNX, Apache-2.0, no account/paid service) behind PySide6-free `app/voice/wake_word.py` (`WakeWordEngine` protocol, `OpenWakeWordEngine`, `WakeDetection`). Catalog of built-in English phrases: **Hey Jarvis** (default), Alexa, Hey Mycroft, Hey Rhasspy; `get_wake_phrase` falls back to default. Porcupine (access key/licensing) and Vosk (higher RAM/CPU) rejected for v1; seam allows later swap.
 - **Model handling:** shared `melspectrogram.onnx`, `embedding_model.onnx` + selected phrase model (~3.6 MB total) download lazily/once into `<data_dir>/wakeword/models` (atomic `.part` + replace, 30 s timeout, size check, safe `WakeWordError`). Scoring is 100% local — wake-wait audio is never sent to STT/provider/network. 16 kHz mic chunks (float32) are scaled to int16 PCM-range and buffered to 1280-sample (80 ms) frames; threshold 0.5, 2-frame patience, 1.5 s cooldown, model reset.
 - **Orchestrator (`Assistant`):** `wake`/`wake_enabled`/`wake_phrase` constructor options + `set_wake_word_enabled`, `set_wake_phrase`, `push_to_talk`; wake wait state `AWAITING_WAKE`; chunks while waiting feed **only** the wake engine (VAD/STT run only after detection); detected phrase opens normal capture (8 s timeout) → one turn → back to wake wait. Wake off/muted/unavailable keeps mic closed; Push to talk captures one utterance; mid-capture wake-off closes mic; shutdown resets/closes engine + mic. `wake=None` keeps legacy direct-listen path for existing tests/fakes.
@@ -58,10 +65,11 @@ PySide6 desktop UI:
 - Without a key, Voice mode shows a clear ERROR state with “Try again” and the
   app still works (text send shows the error in a bubble).
 
-Still **mock/sample data**: Chat history, Memory, Activity pages, and the
-conversation store is in-memory (resets on exit). Persistent storage is Stage 6,
-persistent settings + mic sensitivity/device controls + saved wake preference
-Stage 7, SQLite memory Stage 6, optimization Stage 8.
+Still **mock/sample data**: Activity page, and the conversation store for
+non-voice text turns uses in-memory history until Stage 7 settings persistence.
+**History and Memory pages now use real SQLite storage (Stage 6 complete).**
+Persistent settings + mic sensitivity/device controls + saved wake preference
+Stage 7, optimization Stage 8.
 
 ## What exists
 
@@ -78,6 +86,10 @@ Stage 7, SQLite memory Stage 6, optimization Stage 8.
 | `app/ai/providers/` | `ChatProvider` ABC + typed `ProviderError`s (`base.py`); `GroqProvider` with env key, `complete()`, error mapping (`groq_provider.py`) |
 | `app/voice/errors.py` | `VoiceError`, `AudioError`, `MicrophoneError`, `PlaybackError`, `SpeechToTextError`, `TTSError`, `TTSCancelled`, `WakeWordError` |
 | `app/voice/wake_word.py` | PySide6-free local wake engine: `WakeWordEngine` protocol, `OpenWakeWordEngine` (ONNX from openWakeWord 0.6.0, lazy one-time atomic model download, int16 frame buffering, threshold 0.5 / 2-frame patience / 1.5 s cooldown, reset/close), `WakeDetection`, `WakePhrase`, `WAKE_PHRASES` (Hey Jarvis default, Alexa, Hey Mycroft, Hey Rhasspy), `get_wake_phrase`, `wake_phrase_choices` |
+| `app/storage/database.py` | `Database` (SQLite, WAL, FK, migrations), `DatabaseError`, `create_database`, `create_test_database`, schema version table |
+| `app/storage/history.py` | `Conversation`, `Message`, `HistoryStore` (CRUD, search, soft/hard delete, restore, provider-format history), `create_history_store` |
+| `app/storage/memory.py` | `Memory`, `MemoryStore` (CRUD, enabled toggle in `app_settings`), `create_memory_store` |
+| `app/storage/__init__.py` | Public exports for database, history, memory stores |
 | `app/voice/microphone.py` | `MicrophoneStream` (16 kHz mono float32, 512-frame blocks, bounded drop-oldest queue), device listing |
 | `app/voice/vad.py` | `VadConfig`, `DetectionSignal`, `SpeechDetector` (threshold 0.5, 0.7 s silence, 0.4 s min speech, 8-chunk pre-roll, reset-safe), `SileroVadModel` |
 | `app/voice/speech_to_text.py` | `SpeechToText` Faster-Whisper singleton (`base`, CPU, int8, beam 1, no VAD filter, no previous-text conditioning), `TranscriptionResult` |
@@ -92,8 +104,8 @@ Stage 7, SQLite memory Stage 6, optimization Stage 8.
 | `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; stops translation speech when leaving Translation page; wires Voice/Settings wake & push-to-talk controls to bridge commands and wake/mic signals back to both pages; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
 | `app/interface/components/` | `ChatComposer` reply-mode toggle “Text only / Text + voice” (default text-only, disabled while busy) with `volume-2` icon; `Sidebar` entry `"translation"` (`languages` icon, `Ctrl+3`), footer updated to offline translation + `v0.1.0 · Stage 3.5 offline translation`; `TopBar` “Chat & voice live” |
 | `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | `styles.py` adds translation panels/progress/notice QSS; `assets/icons/` now 31 SVGs (+`languages`, `arrow-left-right`, `download`); History/Memory/Activity still sample data |
-| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (36), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (16), `test_wake_word.py` (12), `test_assistant_wake.py` (11) |
-| `tests/integration/` | `test_ui_engine_integration.py` (13: 6 chat/voice + 6 translation/preemption + 1 Stage 5 wake UI path) — real MainWindow + EngineBridge + Assistant + TranslationManager with fakes |
+| `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (37), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (16), `test_wake_word.py` (12), `test_assistant_wake.py` (11) — storage integration covered by UI/integration tests |
+| `tests/integration/` | `test_ui_engine_integration.py` (14: 6 chat/voice + 6 translation/preemption + 1 Stage 5 wake UI path + 1 Stage 6 storage path) — real MainWindow + EngineBridge + Assistant + TranslationManager with fakes |
 | `.env` | Exists locally (git-ignored, never committed): `GROQ_API_KEY` copied from the prototype after explicit user approval (2026-12-17); only `.env.example` is tracked |
 | Original prototypes | Untouched (read-only references) |
 

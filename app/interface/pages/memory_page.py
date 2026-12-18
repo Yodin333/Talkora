@@ -1,4 +1,4 @@
-"""Memory page: review, add, edit, delete and disable personal memories (mock)."""
+"""Memory page: review, add, edit, delete and disable personal memories."""
 
 from __future__ import annotations
 
@@ -20,12 +20,27 @@ from ..components.input_dialog import TextInputDialog
 from ..components.status_pill import StatusPill
 from ..components.toggle_switch import ToggleSwitch
 from ..icons import apply_button_icon
-from ..mock_data import MockMemory, MockStore, format_day
+from ..stores import UIMemory, StoreInterface
 from ..themes.manager import ThemeManager
 
 
+def _format_day(dt) -> str:
+    """Format datetime for display: 'Today' / 'Yesterday' / 'Dec 13'."""
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt.replace('Z', '+00:00'))
+    if dt.date() == now.date():
+        return "Today"
+    if dt.date() == (now - timedelta(days=1)).date():
+        return "Yesterday"
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return f"{months[dt.month - 1]} {dt.day}"
+
+
 class MemoryPage(QWidget):
-    def __init__(self, theme: ThemeManager, store: MockStore, parent: QWidget | None = None) -> None:
+    def __init__(self, theme: ThemeManager, store: StoreInterface, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._theme = theme
         self._store = store
@@ -181,7 +196,7 @@ class MemoryPage(QWidget):
         return list(self._cards)
 
     # -------------------------------------------------------------- internals
-    def _build_card(self, memory: MockMemory) -> QFrame:
+    def _build_card(self, memory: UIMemory) -> QFrame:
         card = QFrame(self)
         card.setProperty("card", "true")
         row = QHBoxLayout(card)
@@ -198,7 +213,7 @@ class MemoryPage(QWidget):
         content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         texts.addWidget(content)
 
-        updated = QLabel(f"Updated {format_day(memory.updated_at)}", card)
+        updated = QLabel(f"Updated {_format_day(memory.updated_at)}", card)
         updated.setObjectName("Caption")
         texts.addWidget(updated)
         row.addLayout(texts, 1)
@@ -276,7 +291,7 @@ class MemoryPage(QWidget):
         confirmed = ConfirmDialog.ask(
             self,
             "Delete memory?",
-            "This saved memory will be permanently removed from this preview session.",
+            "This saved memory will be permanently removed.",
             confirm_text="Delete",
         )
         if confirmed:

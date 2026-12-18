@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QStackedWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -31,7 +32,7 @@ from ..components.nav_item import NavItem
 from ..components.status_pill import StatusPill
 from ..components.toggle_switch import ToggleSwitch
 from ..icons import apply_button_icon
-from ..mock_data import MockStore
+from ..stores import StoreInterface
 from ..themes.manager import ThemeManager
 from ..themes.tokens import THEME_LABELS
 
@@ -59,7 +60,7 @@ class SettingsPage(QWidget):
     def __init__(
         self,
         theme: ThemeManager,
-        store: MockStore,
+        store: StoreInterface,
         parent: QWidget | None = None,
         *,
         wake_phrases: Sequence[tuple[str, str]] | None = None,
@@ -103,110 +104,67 @@ class SettingsPage(QWidget):
         banner_layout.addWidget(banner_text, 1)
         root.addWidget(banner)
 
-        body = QHBoxLayout()
-        body.setSpacing(16)
+        # Sidebar + stacked pages
+        splitter = QHBoxLayout()
+        splitter.setSpacing(16)
 
-        # Sub navigation
-        nav = QWidget(self)
-        nav.setFixedWidth(186)
-        nav_layout = QVBoxLayout(nav)
-        nav_layout.setContentsMargins(0, 2, 0, 0)
-        nav_layout.setSpacing(4)
-        self._nav_group = QButtonGroup(self)
-        self._nav_group.setExclusive(True)
+        # Section list
+        sidebar = QVBoxLayout()
+        sidebar.setSpacing(4)
         for key, label in _SECTIONS:
-            btn = NavItem(self._theme, label, None, "subnav", 0, nav)
+            btn = NavItem(self._theme, label, None, "subnav", 16, self)
+            btn.setCheckable(True)
             btn.clicked.connect(lambda _checked=False, k=key: self.show_section(k))
-            self._nav_group.addButton(btn)
             self._section_buttons[key] = btn
-            nav_layout.addWidget(btn)
-        nav_layout.addStretch(1)
-        body.addWidget(nav, 0)
+            sidebar.addWidget(btn)
+        sidebar.addStretch(1)
 
-        # Stacked pages
+        # Pages stack
         self._stack = QStackedWidget(self)
-        self._pages["general"] = self._build_general_page()
-        self._pages["ai"] = self._build_ai_page()
-        self._pages["voice"] = self._build_voice_page()
-        self._pages["performance"] = self._build_performance_page()
-        self._pages["privacy"] = self._build_privacy_page()
-        for key, _label in _SECTIONS:
+        self._pages = {
+            "general": self._build_general_page(),
+            "ai": self._build_ai_page(),
+            "voice": self._build_voice_page(),
+            "performance": self._build_performance_page(),
+            "privacy": self._build_privacy_page(),
+        }
+        for key in [k for k, _ in _SECTIONS]:
             self._stack.addWidget(self._pages[key])
-        body.addWidget(self._stack, 1)
 
-        root.addLayout(body, 1)
-
-    # -------------------------------------------------------- page builders
-    def _scroll_page(self) -> tuple[QScrollArea, QVBoxLayout]:
-        scroll = QScrollArea(self)
-        scroll.setObjectName("ScrollArea")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.viewport().setAutoFillBackground(False)
-
-        content = QWidget(scroll)
-        content.setObjectName("ScrollContent")
-        content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(0, 2, 8, 12)
-        content_layout.setSpacing(12)
-        scroll.setWidget(content)
-        return scroll, content_layout
+        splitter.addLayout(sidebar, 0)
+        splitter.addWidget(self._stack, 1)
+        root.addLayout(splitter, 1)
 
     def _build_general_page(self) -> QWidget:
         scroll, layout = self._scroll_page()
 
-        card, card_layout = self._group(
-            "Appearance",
-            "Choose how Personal AI looks. Switching here is live and also updates the top bar button.",
-        )
-        self._theme_combo = self._combo(
-            [THEME_LABELS["dark"], THEME_LABELS["light"]],
-            data=["dark", "light"],
-        )
-        self._theme_combo.setCurrentIndex(0 if self._theme.mode == "dark" else 1)
+        card, card_layout = self._group("Appearance")
+        self._theme_combo = self._combo(["Dark", "Light"], ["dark", "light"])
         self._theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
-        self._theme_combo.setAccessibleName("Appearance theme")
+        self._theme_combo.setAccessibleName("Theme")
         card_layout.addWidget(
-            self._row(
-                card,
-                "Appearance",
-                "Dark is the default. Light uses the same layout with brighter surfaces.",
-                self._theme_combo,
-            )
+            self._row(card, "Theme", "Choose the application colour scheme.", self._theme_combo)
         )
-        layout.addWidget(card)
-
-        card, card_layout = self._group("Startup & language")
-        self._startup_combo = self._combo(["Open the main window", "Start minimized to tray (planned)"])
-        self._startup_combo.setCurrentIndex(0)
-        card_layout.addWidget(
-            self._row(card, "When Windows starts", "Startup registration is added in Stage 7.", self._startup_combo)
+        self._startup_combo = self._combo(
+            ["Chat", "Voice mode", "Translation"], ["chat", "voice", "translation"]
         )
-        self._language_combo = self._combo(["English", "日本語", "नेपाली"])
         card_layout.addWidget(
-            self._row(
-                card,
-                "App language",
-                "Interface language. Replies and speech follow the Voice settings instead.",
-                self._language_combo,
-            )
+            self._row(card, "Start page", "Page shown when the app launches.", self._startup_combo)
+        )
+        self._lang_combo = self._combo(["English", "Japanese", "Nepali"], ["en", "ja", "ne"])
+        card_layout.addWidget(
+            self._row(card, "App language", "Interface language (requires restart).", self._lang_combo)
         )
         layout.addWidget(card)
 
         card, card_layout = self._group("Notifications")
-        self._notify_toggle = self._toggle(True)
+        self._notify_check = QCheckBox(card)
+        self._notify_check.setChecked(True)
+        self._notify_check.setAccessibleName("Enable desktop notifications")
+        self._notify_check.setToolTip("Show notifications for completed replies, errors, etc.")
+        self._notify_check.setCursor(Qt.CursorShape.PointingHandCursor)
         card_layout.addWidget(
-            self._row(
-                card,
-                "Desktop notifications",
-                "Show a small notification when a long reply finishes while the window is in the background.",
-                self._notify_toggle,
-            )
-        )
-        self._sound_toggle = self._toggle(False)
-        card_layout.addWidget(
-            self._row(card, "Completion chime", "Play a soft sound when a response is ready.", self._sound_toggle)
+            self._row(card, "Desktop notifications", "Receive system notifications for events.", self._notify_check)
         )
         layout.addWidget(card)
 
@@ -216,46 +174,37 @@ class SettingsPage(QWidget):
     def _build_ai_page(self) -> QWidget:
         scroll, layout = self._scroll_page()
 
-        card, card_layout = self._group(
-            "AI provider",
-            "Groq is the only provider wired for this project. The API key is read from the local .env file and never shown in the UI.",
-        )
-        self._provider_combo = self._combo(["Groq (cloud, streaming)"])
-        card_layout.addWidget(self._row(card, "Provider", "Fast cloud inference with a free tier.", self._provider_combo))
-
-        self._model_combo = self._combo(["openai/gpt-oss-20b"])
+        card, card_layout = self._group("Provider")
+        self._provider_combo = self._combo(["Groq (cloud)"], ["groq"])
         card_layout.addWidget(
-            self._row(card, "Model", "Default model from the project spec. Other models can be added later.", self._model_combo)
+            self._row(card, "AI provider", "Default is Groq. Custom/local endpoints coming in Stage 7.5.", self._provider_combo)
         )
-
-        self._key_pill = StatusPill(self._theme, "API key not configured", "warning", card)
+        self._model_combo = self._combo(["openai/gpt-oss-20b"], ["openai/gpt-oss-20b"])
         card_layout.addWidget(
-            self._row(
-                card,
-                "API key status",
-                "Add GROQ_API_KEY to .env to connect. Keys are stored locally and never logged.",
-                self._key_pill,
-            )
+            self._row(card, "Model", "Model used for chat completions.", self._model_combo)
+        )
+        self._style_combo = self._combo(
+            ["Concise", "Balanced", "Detailed"], ["concise", "balanced", "detailed"]
+        )
+        card_layout.addWidget(
+            self._row(card, "Response style", "Controls verbosity and tone of replies.", self._style_combo)
+        )
+        self._length_wrap, self._length_slider, self._length_label = self._slider(50, 800, 300, 50, lambda v: f"{v} tokens")
+        self._length_slider.setToolTip("Approximate max tokens per reply.")
+        card_layout.addWidget(
+            self._row(card, "Max reply length", "Approximate maximum tokens per response.", self._length_wrap)
         )
         layout.addWidget(card)
 
-        card, card_layout = self._group("Response style")
-        self._style_combo = self._combo(["Balanced", "Short and direct", "Detailed and explanatory"])
-        card_layout.addWidget(
-            self._row(card, "Default style", "How much detail replies usually include.", self._style_combo)
+        card, card_layout = self._group("Custom instructions")
+        self._instructions_input = QTextEdit(self)
+        self._instructions_input.setPlaceholderText(
+            "Optional: Add persistent instructions that apply to every conversation.\n"
+            "Example: \"Always reply in Japanese. Keep responses under 3 sentences.\""
         )
-        slider, self._max_tokens_slider, self._max_tokens_label = self._slider(
-            512, 4096, 1024, step=256, formatter=lambda v: f"{v} tokens"
-        )
-        card_layout.addWidget(
-            self._row(
-                card,
-                "Maximum reply length",
-                "Caps the length of a single AI response.",
-                slider,
-                stack=True,
-            )
-        )
+        self._instructions_input.setMaximumHeight(100)
+        self._instructions_input.setAccessibleName("Custom instructions")
+        card_layout.addWidget(self._instructions_input)
         layout.addWidget(card)
 
         layout.addStretch(1)
@@ -264,84 +213,50 @@ class SettingsPage(QWidget):
     def _build_voice_page(self) -> QWidget:
         scroll, layout = self._scroll_page()
 
-        card, card_layout = self._group(
-            "Audio devices",
-            "Device lists are read from Windows when the voice engine starts in Stage 3. Only the default system devices are listed for now.",
-        )
-        self._mic_combo = self._combo(["System default microphone"])
+        card, card_layout = self._group("Audio devices")
+        self._mic_combo = self._combo(["Default"], ["default"])
+        self._spk_combo = self._combo(["Default"], ["default"])
         card_layout.addWidget(
-            self._row(card, "Microphone", "Input device for speech recognition. Device names load in Stage 3.", self._mic_combo)
+            self._row(card, "Microphone", "Input device for voice capture.", self._mic_combo)
         )
-        self._speaker_combo = self._combo(["System default speaker"])
         card_layout.addWidget(
-            self._row(card, "Speaker", "Playback device for spoken replies. Device names load in Stage 3.", self._speaker_combo)
+            self._row(card, "Speaker", "Output device for speech playback.", self._spk_combo)
         )
         layout.addWidget(card)
 
-        card, card_layout = self._group("Languages & voice")
-        self._input_language_combo = self._combo(["Auto-detect (日本語 / English / नेपाली)", "日本語", "English", "नेपाली"])
+        card, card_layout = self._group("Voice")
+        self._voice_combo = self._combo(["Japanese (jf_alpha)", "English (af_heart)"], ["jf_alpha", "af_heart"])
         card_layout.addWidget(
-            self._row(card, "Input language", "Automatic detection uses Faster-Whisper on your speech.", self._input_language_combo)
+            self._row(card, "Voice", "Kokoro voice for speech synthesis.", self._voice_combo)
         )
-        self._output_language_combo = self._combo(["日本語 (default)", "English", "नेपाली"])
+        self._speed_wrap, self._speed_slider, self._speed_label = self._slider(50, 200, 100, 5, lambda v: f"{v/100:.2f}x")
+        self._speed_slider.setToolTip("Speech speed multiplier.")
         card_layout.addWidget(
-            self._row(card, "Output language", "Kokoro speaks Japanese with jf_alpha. More voices arrive after verification.", self._output_language_combo)
-        )
-        self._voice_combo = self._combo(["jf_alpha · Japanese female (verified)"])
-        card_layout.addWidget(
-            self._row(card, "Kokoro voice", "Only the verified voice from the prototype is offered for now.", self._voice_combo)
-        )
-        speed, self._speed_slider, self._speed_label = self._slider(
-            70, 130, 100, step=5, formatter=lambda v: f"{v / 100:.2f}×"
-        )
-        card_layout.addWidget(self._row(card, "Speech speed", "0.70× – 1.30×. 1.00× matches the prototype.", speed, stack=True))
-        layout.addWidget(card)
-
-        card, card_layout = self._group("Listening")
-        vad, self._vad_slider, self._vad_label = self._slider(
-            10, 90, 50, step=5, formatter=lambda v: f"{v / 100:.2f}"
-        )
-        card_layout.addWidget(
-            self._row(card, "Voice activity sensitivity", "Lower values need louder speech to trigger detection.", vad, stack=True)
-        )
-        timeout, self._timeout_slider, self._timeout_label = self._slider(
-            30, 200, 80, step=10, formatter=lambda v: f"{v / 100:.1f} s"
-        )
-        card_layout.addWidget(
-            self._row(card, "Silence timeout", "How long a pause ends your turn.", timeout, stack=True)
+            self._row(card, "Speed", "Playback speed for generated speech.", self._speed_wrap)
         )
         layout.addWidget(card)
 
-        card, card_layout = self._group("Wake word & microphone")
+        card, card_layout = self._group("VAD & wake word")
+        self._vad_sens_wrap, self._vad_sens_slider, self._vad_sens_label = self._slider(10, 90, 50, 5, lambda v: f"{v}%")
+        self._vad_sens_slider.setToolTip("Voice activity detection sensitivity.")
+        card_layout.addWidget(
+            self._row(card, "VAD sensitivity", "How easily the mic detects speech.", self._vad_sens_wrap)
+        )
+        self._silence_wrap, self._silence_slider, self._silence_label = self._slider(200, 3000, 800, 50, lambda v: f"{v/1000:.1f}s")
+        self._silence_slider.setToolTip("Silence duration before ending capture.")
+        card_layout.addWidget(
+            self._row(card, "Silence timeout", "Seconds of silence before stopping capture.", self._silence_wrap)
+        )
         self._wake_toggle = self._toggle(True)
         self._wake_toggle.setAccessibleName("Wake word enabled")
         self._wake_toggle.toggled.connect(self._on_wake_toggled)
         card_layout.addWidget(
-            self._row(
-                card,
-                "Wake word",
-                "Local wake-word listening while Voice mode is open. Off closes the microphone until Push to talk.",
-                self._wake_toggle,
-            )
+            self._row(card, "Wake word", "Listen for wake phrase when Voice mode is open.", self._wake_toggle)
         )
-        self._wake_phrase = self._combo(
-            [label for _key, label in self._wake_phrases],
-            data=[key for key, _label in self._wake_phrases],
-        )
-        self._wake_phrase.setMaximumWidth(220)
-        self._wake_phrase.setToolTip("Built-in local wake phrases")
+        self._wake_phrase = self._combo([label for _, label in self._wake_phrases], [key for key, _ in self._wake_phrases])
         self._wake_phrase.currentIndexChanged.connect(self._on_wake_phrase_changed)
         card_layout.addWidget(
-            self._row(
-                card,
-                "Wake phrase",
-                "Select the built-in phrase detected locally on this device.",
-                self._wake_phrase,
-            )
-        )
-        self._mute_toggle = self._toggle(False)
-        card_layout.addWidget(
-            self._row(card, "Mute microphone", "Temporarily stop listening without closing Voice mode.", self._mute_toggle)
+            self._row(card, "Wake phrase", "Phrase that activates the assistant.", self._wake_phrase)
         )
         layout.addWidget(card)
 
@@ -349,33 +264,21 @@ class SettingsPage(QWidget):
         return scroll
 
     def _build_performance_page(self) -> QWidget:
+        from ..components.status_pill import StatusPill
         scroll, layout = self._scroll_page()
 
-        card, card_layout = self._group(
-            "Speech recognition model",
-            "Faster-Whisper runs on CPU with int8 quantization. Larger models are slower and use more RAM.",
-        )
-        self._whisper_combo = self._combo(
-            ["base — recommended (default)", "tiny — fastest, less accurate", "small — more accurate, slower"],
-            data=["base", "tiny", "small"],
-        )
+        card, card_layout = self._group("Model status")
+        self._whisper_combo = self._combo(["base (int8, CPU)"], ["base"])
         card_layout.addWidget(
             self._row(card, "Whisper model", "Changes apply after the settings store is wired in Stage 7.", self._whisper_combo)
         )
-        layout.addWidget(card)
-
-        card, card_layout = self._group("System resources")
-        cpu_pill = StatusPill(self._theme, "Not measured yet", "neutral", card)
+        self._ram_pill = StatusPill(self._theme, "—", "neutral", card)
         card_layout.addWidget(
-            self._row(card, "CPU usage", "Live CPU readings appear once the voice engine is running (Stage 8 profiling).", cpu_pill)
-        )
-        ram_pill = StatusPill(self._theme, "Not measured yet", "neutral", card)
-        card_layout.addWidget(
-            self._row(card, "Memory usage", "RAM for the app and loaded models is sampled per response from Stage 4.", ram_pill)
+            self._row(card, "Memory usage", "RAM for the app and loaded models is sampled per response from Stage 4.", self._ram_pill)
         )
         layout.addWidget(card)
 
-        card, card_layout = self._group("Diagnostics")
+        card, card_layout = self._group("Timing & logging")
         self._timing_toggle = self._toggle(True)
         card_layout.addWidget(
             self._row(card, "Show response timings", "Display STT, AI and speech timings on the Activity page.", self._timing_toggle)
@@ -393,6 +296,7 @@ class SettingsPage(QWidget):
         return scroll
 
     def _build_privacy_page(self) -> QWidget:
+        from ..components.status_pill import StatusPill
         scroll, layout = self._scroll_page()
 
         card, card_layout = self._group(
@@ -431,7 +335,7 @@ class SettingsPage(QWidget):
             self._row(
                 card,
                 "Clear preview history",
-                "Removes every mock conversation from this preview session. Cannot be undone.",
+                "Removes every conversation from this session. Cannot be undone.",
                 self._delete_btn,
             )
         )
@@ -476,6 +380,22 @@ class SettingsPage(QWidget):
         return scroll
 
     # ------------------------------------------------------- builder helpers
+    def _scroll_page(self) -> tuple[QScrollArea, QVBoxLayout]:
+        scroll = QScrollArea(self)
+        scroll.setObjectName("ScrollArea")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+
+        content = QWidget(scroll)
+        content.setObjectName("ScrollContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+        scroll.setWidget(content)
+        return scroll, layout
+
     def _group(self, title: str, subtitle: str | None = None) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame(self)
         card.setProperty("card", "true")
@@ -700,7 +620,7 @@ class SettingsPage(QWidget):
         has_conversations = bool(self._store.conversations)
         self._delete_btn.setEnabled(has_conversations)
         self._delete_btn.setToolTip(
-            "Delete every mock conversation in this preview session"
+            "Delete every conversation in this session"
             if has_conversations
             else "No conversations left to delete"
         )
@@ -712,8 +632,7 @@ class SettingsPage(QWidget):
         confirmed = ConfirmDialog.ask(
             self,
             "Delete all history?",
-            f"All {count} mock conversation{'s' if count != 1 else ''} will be removed from this preview "
-            "session. This cannot be undone.",
+            f"All {count} conversation{'s' if count != 1 else ''} will be removed from this session. This cannot be undone.",
             confirm_text="Delete all",
         )
         if confirmed:

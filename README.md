@@ -6,20 +6,21 @@ local voice activity detection (Silero VAD), Groq streaming AI responses, local
 Japanese speech generation (Kokoro TTS), interruption, wake word, conversation
 history and personal memory.
 
-> **Current status: Stages 0–5 implemented — live streaming text chat, Voice
+> **Current status: Stages 0–6 implemented — live streaming text chat, Voice
 > mode with local wake word (openWakeWord: Hey Jarvis default / Alexa / Hey
 > Mycroft / Hey Rhasspy + Push to talk fallback, live mic indicator and
-> enable/disable), and offline English ↔ Japanese translation.** Chat and Voice
-> mode use the real engine (Groq streaming, Silero VAD, Faster-Whisper, Kokoro
-> TTS) when `GROQ_API_KEY` is set in `.env`; without a key Voice mode shows a
-> clear missing-key message. Typed messages are answered as text only by
-> default, or as text + spoken voice with the composer’s “Text only / Text +
-> voice” toggle. Wake-word models (~3.6 MB ONNX) download once on first voice
-> use into `%LOCALAPPDATA%\PersonalAI\wakeword\models`; audio scoring stays
-> local. **Translation** runs 100% offline via Argos Translate (`en ↔ ja` only,
+> enable/disable), offline English ↔ Japanese translation, and SQLite-backed
+> conversation history + personal memory.** Chat and Voice mode use the real
+> engine (Groq streaming, Silero VAD, Faster-Whisper, Kokoro TTS) when
+> `GROQ_API_KEY` is set in `.env`; without a key Voice mode shows a clear
+> missing-key message. Typed messages are answered as text only by default, or as
+> text + spoken voice with the composer's "Text only / Text + voice" toggle.
+> Wake-word models (~3.6 MB ONNX) download once on first voice use into
+> `%LOCALAPPDATA%\PersonalAI\wakeword\models`; audio scoring stays local.
+> **Translation** runs 100% offline via Argos Translate (`en ↔ ja` only,
 > one-time model download in the app) with click-only Kokoro speech sharing the
-> single speech worker. Chat history, Memory and Activity still use in-memory
-> sample data (Stage 6 next). See
+> single speech worker. **History and Memory pages now use real SQLite storage
+> (Stage 6 complete); Activity page still uses sample data.** See
 > [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
 > [`docs/TASKS.md`](docs/TASKS.md).
 

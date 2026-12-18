@@ -80,7 +80,7 @@ AI/voice engine.
 | **3.5** | Offline translation | Dedicated English ↔ Japanese translation page using Argos Translate (no Groq calls), model install/remove/status UI, auto source detection + manual override, text-first result with click-only local speech via the shared speech worker/audio device — **DONE** |
 | **4** | Streaming | Groq stream_chat → sentence buffer → bounded Kokoro queue → ordered playback; cancellation; measured timings — **DONE** |
 | **5** | Wake word | Local wake-word engine, mic indicator, enable/disable, fallback push-to-talk; false-activation and CPU measurements — **DONE** (automated + real ONNX synthetic measurement; human mic check pending) |
-| **6** | Memory | SQLite conversations, history search/rename/delete, personal memory CRUD + toggle |
+| **6** | Memory | SQLite conversations, history search/rename/delete, personal memory CRUD + toggle — **DONE** |
 | **7** | Settings & personalization | Persistent validated settings for general/AI/voice/performance/privacy; custom instructions + reply language; Kokoro voice selection/previews |
 | **7.5** | Providers & translation catalog | OpenAI-compatible provider (cloud or user-run local Ollama/LM Studio endpoint), API-key/endpoint management + connection test; browse/download additional Argos translation models and expand language pairs |
 | **8** | Optimization | Speed/RAM/CPU profiling, error handling, stability pass, full test suite |

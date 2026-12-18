@@ -1,7 +1,7 @@
 # Tasks
 
 Legend: `[x]` done & verified · `[ ]` not started · `[~]` in progress.
-Current focus: Stage 5 — Wake word **complete** (automated + real ONNX measurement; human mic check pending); Stage 6 — Memory is next.
+Current focus: Stage 6 — Memory **complete**; Stage 7 — Settings & personalization is next.
 Update after every meaningful work session.
 
 ## Stage 0 — Inspection and planning ✅
@@ -105,12 +105,12 @@ Implementation:
 
 ## Stage 6 — Memory
 
-- [ ] SQLite database + schema migrations (`database.py`)
-- [ ] Conversation history CRUD, search, rename, delete, ordered messages with timestamps (`history.py`)
-- [ ] Personal memory CRUD + disable toggle, separate from history (`memory.py`)
-- [ ] Rules for what gets saved as personal memory (not every chat)
-- [ ] Wire history/memory pages to real storage
-- [ ] Tests for storage, search, cascade deletes, ordering
+- [x] SQLite database + schema migrations (`database.py`)
+- [x] Conversation history CRUD, search, rename, delete, ordered messages with timestamps (`history.py`)
+- [x] Personal memory CRUD + disable toggle, separate from history (`memory.py`)
+- [x] Rules for what gets saved as personal memory (not every chat)
+- [x] Wire history/memory pages to real storage
+- [x] Tests for storage, search, cascade deletes, ordering
 
 ## Stage 7 — Settings & personalization
 

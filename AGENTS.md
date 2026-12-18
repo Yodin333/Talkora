@@ -20,18 +20,21 @@ needed to continue belongs in this repository.
   folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stages 0–5 implemented (Stage 5 = local openWakeWord wake word
-  with built-in phrase catalog, `awaiting_wake` session loop, live mic
-  indicator, enable/disable/mute, Push to talk fallback, and real ONNX CPU/false-
-  activation measurements; Stage 4 = sentence-level streaming reply → speech
-  with cancellable `stream_chat`, `SentenceBuffer` ja/en/ne, bounded queue/audio
-  pipeline, ordered playback, timing events). **266 tests passing**. Typed
-  replies can be text-only (default) or text + spoken voice via the composer
-  toggle (D-024). Live Groq streaming smoke passed 2026-12-17/18 (9 deltas,
-  first token ~1.8 s); wake measurements 2026-12-18 recorded in D-028 /
-  `docs/TESTING.md`. Human microphone / wake room-noise / speakers-vs-headphones
-  check still recommended. **Stage 6 (SQLite memory/history) is next.**
-  History/Memory/Activity pages still use in-memory sample data.
+- **Status:** Stages 0–6 implemented (Stage 6 = SQLite conversation history
+  + personal memory with CRUD, search, soft/hard delete, restore, provider-format
+  context window, memory toggle persisted in `app_settings`; Stage 5 = local
+  openWakeWord wake word with built-in phrase catalog, `awaiting_wake` session
+  loop, live mic indicator, enable/disable/mute, Push to talk fallback, and
+  real ONNX CPU/false-activation measurements; Stage 4 = sentence-level
+  streaming reply → speech with cancellable `stream_chat`, `SentenceBuffer`
+  ja/en/ne, bounded queue/audio pipeline, ordered playback, timing events).
+  **266 tests passing**. Typed replies can be text-only (default) or text +
+  spoken voice via the composer toggle (D-024). Live Groq streaming smoke
+  passed 2026-12-17/18 (9 deltas, first token ~1.8 s); wake measurements
+  2026-12-18 recorded in D-028 / `docs/TESTING.md`. Human microphone / wake
+  room-noise / speakers-vs-headphones check still recommended. **Stage 7
+  (Settings & personalization) is next.** Activity page still uses in-memory
+  sample data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
   `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.

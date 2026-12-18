@@ -1,4 +1,4 @@
-"""Chat history page: search, open, rename and delete mock conversations."""
+"""Chat history page: search, open, rename and delete conversations."""
 
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ from ..components.confirm_dialog import ConfirmDialog
 from ..components.empty_state import EmptyState
 from ..components.input_dialog import TextInputDialog
 from ..icons import apply_button_icon, make_icon
-from ..mock_data import MockConversation, MockStore, format_when
+from ..stores import UIConversation, StoreInterface
 from ..themes.manager import ThemeManager
 
 
-def _preview_text(conversation: MockConversation) -> str:
+def _preview_text(conversation: UIConversation) -> str:
     if not conversation.messages:
         return "No messages yet."
     text = " ".join(conversation.messages[-1].content.split())
@@ -31,11 +31,26 @@ def _preview_text(conversation: MockConversation) -> str:
     return text
 
 
+def _format_when(dt) -> str:
+    """Format datetime for display: 'Today, 14:32' / 'Yesterday, 20:15' / 'Dec 13, 09:40'."""
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt.replace('Z', '+00:00'))
+    if dt.date() == now.date():
+        return f"Today, {dt.strftime('%H:%M')}"
+    if dt.date() == (now - timedelta(days=1)).date():
+        return f"Yesterday, {dt.strftime('%H:%M')}"
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return f"{months[dt.month - 1]} {dt.day}, {dt.strftime('%H:%M')}"
+
+
 class HistoryPage(QWidget):
     open_requested = Signal(str)
     new_conversation_requested = Signal()
 
-    def __init__(self, theme: ThemeManager, store: MockStore, parent: QWidget | None = None) -> None:
+    def __init__(self, theme: ThemeManager, store: StoreInterface, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._theme = theme
         self._store = store
@@ -98,7 +113,7 @@ class HistoryPage(QWidget):
             self._theme,
             "chat",
             "No conversations yet",
-            "Start a chat and your conversations will be listed here. They will be stored in SQLite from Stage 6.",
+            "Start a chat and your conversations will be listed here.",
             action_text="New conversation",
             parent=column,
         )
@@ -132,7 +147,7 @@ class HistoryPage(QWidget):
         self._cards.clear()
 
         query = self._search.text().strip().lower()
-        filtered: list[MockConversation] = []
+        filtered: list[UIConversation] = []
         for conversation in self._store.conversations:
             if not query:
                 filtered.append(conversation)
@@ -167,7 +182,7 @@ class HistoryPage(QWidget):
         return list(self._cards)
 
     # -------------------------------------------------------------- internals
-    def _build_card(self, conversation: MockConversation) -> QFrame:
+    def _build_card(self, conversation: UIConversation) -> QFrame:
         card = QFrame(self)
         card.setProperty("card", "true")
 
@@ -191,7 +206,7 @@ class HistoryPage(QWidget):
 
         message_count = len(conversation.messages)
         meta = QLabel(
-            f"{format_when(conversation.updated_at)}  ·  {message_count} message"
+            f"{_format_when(conversation.updated_at)}  ·  {message_count} message"
             + ("" if message_count == 1 else "s"),
             card,
         )
@@ -243,8 +258,7 @@ class HistoryPage(QWidget):
             save_text="Rename",
         )
         if new_title and new_title != conversation.title:
-            conversation.title = new_title
-            self._store.notify_conversations_changed()
+            self._store.rename_conversation(conversation_id, new_title)
 
     def _delete(self, conversation_id: str) -> None:
         conversation = self._store.get_conversation(conversation_id)
@@ -253,7 +267,7 @@ class HistoryPage(QWidget):
         confirmed = ConfirmDialog.ask(
             self,
             "Delete conversation?",
-            f"“{conversation.title}” will be removed from this preview session. This cannot be undone.",
+            f"“{conversation.title}” will be removed. This cannot be undone.",
             confirm_text="Delete",
         )
         if confirmed:

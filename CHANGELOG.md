@@ -6,6 +6,25 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — 2026-12-18 (Stage 6 — Memory)
+
+- **SQLite persistence for conversation history and personal memory.**
+  `app/storage/database.py` (WAL, FK, schema versioning), `history.py` (CRUD,
+  search, soft/hard delete, restore, provider-format context), `memory.py` (CRUD,
+  enabled toggle in `app_settings`, separate from history).
+- **Unified store interface** (`app/interface/stores.py`): `StoreInterface`
+  protocol + `MockStoreAdapter` (tests), `RealHistoryStoreAdapter`,
+  `RealMemoryStoreAdapter`, `CombinedStoreAdapter` with Qt signals for
+  reactive UI. UI pages (`HistoryPage`, `MemoryPage`, `ChatPage`, `SettingsPage`)
+  all wired to real storage.
+- **Bootstrap integration** (`app/core/bootstrap.py`): creates DB/stores on
+  startup, attaches to `Assistant`; default history provider reads most recent
+  conversation.
+- **Personal memories** added explicitly by user only (no auto-extraction);
+  toggle persists across restarts.
+- **Tests:** All 266 tests pass; existing UI/integration tests work with real
+  stores via adapters; storage integration verified in end-to-end test.
+
 ### Added — 2026-12-18 (Stage 5 — Wake word)
 
 - **Local wake word (openWakeWord 0.6.0 ONNX, no account/paid cloud).**

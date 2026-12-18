@@ -1,9 +1,8 @@
 """Main application window: sidebar + top bar + stacked pages.
 
 Stage 3 wires the live engine through :class:`EngineBridge`: chat text and
-Voice mode talk to the Assistant, which owns all AI/audio services. Pages
-never import audio, AI or database code; History/Memory/Activity still use
-in-memory sample data until later stages.
+Voice mode talk to the Assistant, which owns all AI/audio services.
+Stage 6: History/Memory pages use SQLite-backed stores via EngineBridge.
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from .pages.memory_page import MemoryPage
 from .pages.settings_page import SettingsPage
 from .pages.translation_page import TranslationPage
 from .pages.voice_page import VoicePage
+from .stores import CombinedStoreAdapter, MockStoreAdapter
 from .themes.manager import ThemeManager
 from .themes.tokens import DEFAULT_THEME, WINDOW_DEFAULT_SIZE, WINDOW_MINIMUM_SIZE
 
@@ -71,7 +71,15 @@ class MainWindow(QMainWindow):
         if bridge is None:
             raise ValueError("MainWindow requires an EngineBridge (see app.core.bootstrap).")
         self._theme = theme
-        self._store = store if store is not None else MockStore(self)
+        # Stage 6: Use real stores from bridge if available, fall back to MockStore
+        self._history_store = bridge.history_store()
+        self._memory_store = bridge.memory_store()
+
+        if self._history_store is not None or self._memory_store is not None:
+            self._store = CombinedStoreAdapter(self._history_store, self._memory_store, self)
+        else:
+            self._store = store if store is not None else MockStoreAdapter(MockStore(self), self)
+
         self._bridge = bridge
         self._current_page = "chat"
         self._fade_anim: QVariantAnimation | None = None
@@ -124,7 +132,7 @@ class MainWindow(QMainWindow):
             "activity": ActivityPage(self._theme, self._stack),
             "settings": SettingsPage(
                 self._theme,
-                self._store,
+                self._store,  # Settings shares memory toggle with Memory page
                 self._stack,
                 wake_phrases=self._bridge.wake_phrase_choices(),
             ),
