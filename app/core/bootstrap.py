@@ -125,11 +125,11 @@ def create_assistant(
 
 def _create_provider(settings_store) -> ChatProvider:
     """Create the AI provider based on settings."""
-    provider_type = settings_store.get("ai.provider", "groq")
+    provider_type = settings_store.get("ai.provider")
     if provider_type == "custom":
-        base_url = settings_store.get("ai.custom_base_url", "")
-        model = settings_store.get("ai.custom_model", "")
-        api_key = settings_store.get("ai.custom_api_key", "")
+        base_url = settings_store.get("ai.custom_base_url")
+        model = settings_store.get("ai.custom_model")
+        api_key = settings_store.get("ai.custom_api_key")
         if base_url and model:
             from app.ai.providers.openai_compatible_provider import OpenAICompatibleProvider
             return OpenAICompatibleProvider(base_url=base_url, model=model, api_key=api_key)
