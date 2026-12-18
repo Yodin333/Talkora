@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -31,6 +32,8 @@ from ..icons import apply_button_icon
 from ..stores import StoreInterface
 from ..themes.manager import ThemeManager
 from ..themes.tokens import THEME_LABELS
+
+logger = logging.getLogger(__name__)
 
 _SECTIONS: tuple[tuple[str, str], ...] = (
     ("general", "General"),

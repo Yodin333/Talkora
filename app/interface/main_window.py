@@ -134,6 +134,7 @@ class MainWindow(QMainWindow):
                 self._theme,
                 self._store,  # Settings shares memory toggle with Memory page
                 self._stack,
+                bridge=self._bridge,
                 wake_phrases=self._bridge.wake_phrase_choices(),
             ),
         }
@@ -184,9 +185,7 @@ class MainWindow(QMainWindow):
         self._bridge.wake_state_changed.connect(voice.set_wake_state)
         self._bridge.wake_detected.connect(voice.on_wake_detected)
 
-        # Settings voice controls <-> engine (same commands as Voice page)
-        settings.wake_enabled_changed.connect(self._bridge.set_wake_word_enabled)
-        settings.wake_phrase_changed.connect(self._bridge.set_wake_phrase)
+        # Settings voice controls <-> engine (settings calls bridge directly; only sync state from engine)
         self._bridge.wake_state_changed.connect(settings.set_wake_state)
         self._bridge.mic_status_changed.connect(settings.set_mic_status)
 
