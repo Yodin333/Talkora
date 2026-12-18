@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Sequence
 
+from app.ai.providers.base import ChatProvider
 from app.ai.providers.groq_provider import GroqProvider
 from app.core.settings import create_settings_store
 from app.storage import create_database, create_history_store, create_memory_store
@@ -62,11 +63,18 @@ def create_assistant(
 
     # Stage 7: Settings store
     settings_store = create_settings_store(db)
-    _apply_settings_to_engine(paths, settings_store)
 
     audio = AudioManager()
     tts = TTSManager(paths.audio_cache_dir)
     wake = OpenWakeWordEngine(paths.wakeword_models_dir, phrase=DEFAULT_WAKE_PHRASE)
+
+    # Read voice settings for Assistant constructor
+    voice = settings_store.get("voice.tts_voice")
+    speed = settings_store.get("voice.tts_speed")
+    tts_lang = settings_store.get("voice.tts_lang")
+
+    # Select provider based on settings
+    provider = _create_provider(settings_store)
 
     # Default history provider reads from the most recent conversation
     def default_history_provider() -> Sequence[dict]:
@@ -88,12 +96,15 @@ def create_assistant(
         vad=SileroVadModel(),
         stt=SpeechToText(),
         tts=tts,
-        provider=GroqProvider(),
+        provider=provider,
         history_provider=effective_history_provider,
         wake=wake,
         wake_enabled=settings_store.get("voice.wake_enabled"),
         wake_phrase=settings_store.get("voice.wake_phrase"),
         system_prompt=system_prompt,
+        voice=voice,
+        speed=speed,
+        tts_lang=tts_lang,
     )
     translation = TranslationManager(
         translator=ArgosTranslator(paths.translation_dir),
@@ -110,6 +121,22 @@ def create_assistant(
     assistant._db = db
 
     return assistant
+
+
+def _create_provider(settings_store) -> ChatProvider:
+    """Create the AI provider based on settings."""
+    provider_type = settings_store.get("ai.provider", "groq")
+    if provider_type == "custom":
+        base_url = settings_store.get("ai.custom_base_url", "")
+        model = settings_store.get("ai.custom_model", "")
+        api_key = settings_store.get("ai.custom_api_key", "")
+        if base_url and model:
+            from app.ai.providers.openai_compatible_provider import OpenAICompatibleProvider
+            return OpenAICompatibleProvider(base_url=base_url, model=model, api_key=api_key)
+        # Fall back to Groq if custom not fully configured
+    # Default: Groq
+    from app.ai.providers.groq_provider import GroqProvider
+    return GroqProvider()
 
 
 def _apply_settings_to_engine(paths, settings_store) -> None:
