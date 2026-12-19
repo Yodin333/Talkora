@@ -636,23 +636,6 @@ Scope added after Stage 4 review (2026-12-18); Stage 5 (wake word) and Stage 6
 - **Verification:** `compileall -q app tests scripts` clean; full `pytest -q` **298 passed** (offscreen Qt). Human mic/speaker/room-noise checks documented in `TESTING.md` remain recommended, not automated claims.
 
 
-## D-031 - Voice session persists across navigation; custom wake phrase records
-
-**Date:** 2026-12-19
-**Status:** Accepted (implemented)
-
-- **Navigation:** Leaving the Voice page no longer stops the voice session.
-  `MainWindow.show_page()` only starts the session when entering Voice; it does
-  not call `stop_session()` on leave. This keeps in-progress TTS replies alive
-  when the user switches pages. Session stop remains explicit (app shutdown /
-  stop controls) and the existing wake/mute logic still governs mic capture.
-- **Custom wake phrases:** `voice.wake_phrase` validation now accepts any
-  non-empty key (built-in or custom). `voice.custom_wake_phrases` stores
-  `[{key,label,model_file}]` records. Settings UI exposes Add/Edit/Delete for
-  custom phrases (built-ins fixed). `OpenWakeWordEngine` accepts custom phrase
-  catalog entries and resolves/downloads model files by filename; built-ins keep
-  official auto-download. Custom phrases require a matching `<key>.onnx` model
-  present/provided in the wakeword models dir (no in-app training).
 ## D-029 - Stage 6 memory: SQLite conversation history + personal memory, unified store interface
 
 **Date:** 2026-12-18 · **Status:** Accepted

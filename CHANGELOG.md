@@ -12,14 +12,6 @@ versions follow [Semantic Versioning](https://semver.org/).
   the session/mic lifecycle remains controlled by assistant state (wake/mute/PTT
   and explicit shutdown).
 
-### Added
-- Settings > Voice: custom wake phrase management (Add/Edit/Delete). Custom
-  phrases are persisted as `voice.custom_wake_phrases` records and merged into
-  wake phrase selectors. Built-in openWakeWord phrases remain fixed.
-- `voice.wake_phrase` validation now accepts custom keys; `OpenWakeWordEngine`
-  can resolve custom phrase catalog entries (custom phrases require a matching
-  `<key>.onnx` model file in the wakeword models directory; no in-app training).
-
 ## [Unreleased]
 
 ### Added / Changed - 2026-12-18 (Stage 8 — optimization, instrumentation, stability)

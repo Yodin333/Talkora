@@ -90,7 +90,6 @@ _CMD_WARMUP_TTS = "warmup_tts"
 _CMD_PREEMPT_SPEECH = "preempt_speech"
 _CMD_SET_WAKE_ENABLED = "set_wake_enabled"
 _CMD_SET_WAKE_PHRASE = "set_wake_phrase"
-_CMD_SET_WAKE_CUSTOM = "set_wake_custom"
 _CMD_PUSH_TO_TALK = "push_to_talk"
 _CMD_SET_VAD_SENSITIVITY = "set_vad_sensitivity"
 _CMD_SET_SILENCE_TIMEOUT = "set_silence_timeout"
@@ -219,19 +218,8 @@ class Assistant:
         self._wake = wake
         self._wake_mode = wake is not None
         self._wake_enabled = bool(wake_enabled) if wake is not None else False
-        self._custom_wake_phrases_lock = threading.Lock()
-        self._custom_wake_phrases_data: tuple[tuple[str, str, str], ...] = ()
-        # Seed custom phrases from the engine if it already has them.
-        try:
-            engine_custom = tuple(getattr(wake, "_custom_phrases", ()) or ()) if wake is not None else ()
-        except Exception:
-            engine_custom = ()
-        if engine_custom:
-            self._custom_wake_phrases_data = tuple(
-                (p.key, p.label, p.file) for p in engine_custom
-            )
         self._wake_phrase = (
-            get_wake_phrase(wake_phrase, engine_custom).key if wake is not None else DEFAULT_WAKE_PHRASE
+            get_wake_phrase(wake_phrase).key if wake is not None else DEFAULT_WAKE_PHRASE
         )
         self._wake_available = True
         self._wake_failure = ""
@@ -259,17 +247,6 @@ class Assistant:
     def set_memory_provider(self, provider: Callable[[], Sequence[str]] | None) -> None:
         with self._memory_lock:
             self._memory_provider = provider
-
-    def _custom_wake_phrases(self):
-        with self._custom_wake_phrases_lock:
-            data = tuple(self._custom_wake_phrases_data)
-        from app.voice.wake_word import WakePhrase
-
-        return tuple(WakePhrase(key=k, label=l, file=f) for k, l, f in data)
-
-    def _set_custom_wake_phrases(self, phrases) -> None:
-        with self._custom_wake_phrases_lock:
-            self._custom_wake_phrases_data = tuple((p.key, p.label, p.file) for p in phrases)
 
     @property
     def translation(self) -> Any:
@@ -382,14 +359,9 @@ class Assistant:
         self._submit((_CMD_SET_WAKE_ENABLED, bool(enabled)))
 
     def set_wake_phrase(self, phrase_key: str) -> None:
-        """Select a wake phrase (built-in or custom)."""
+        """Select one of the built-in wake phrases (keyed catalog entry)."""
         self._ensure_worker()
         self._submit((_CMD_SET_WAKE_PHRASE, str(phrase_key)))
-
-    def set_custom_wake_phrases(self, phrases: list[dict] | tuple[dict, ...]) -> None:
-        """Update the custom wake-phrase catalog used by the wake engine."""
-        self._ensure_worker()
-        self._submit((_CMD_SET_WAKE_CUSTOM, tuple(phrases or ())))
 
     def push_to_talk(self) -> None:
         """Manually activate microphone capture without the wake phrase."""
@@ -600,7 +572,7 @@ class Assistant:
                     self._emit_wake_state()
         elif kind == _CMD_SET_WAKE_PHRASE:
             if self._wake_mode:
-                phrase = get_wake_phrase(str(command[1]), self._custom_wake_phrases())
+                phrase = get_wake_phrase(str(command[1]))
                 if phrase.key != self._wake_phrase:
                     self._wake_phrase = phrase.key
                     try:
@@ -609,30 +581,6 @@ class Assistant:
                         logger.debug("Wake phrase selection failed", exc_info=True)
                     self._wake_reload = True
                     self._emit_wake_state()
-        elif kind == _CMD_SET_WAKE_CUSTOM:
-            if self._wake_mode:
-                raw = command[1] if len(command) > 1 else ()
-                try:
-                    from app.voice.wake_word import parse_custom_wake_phrases
-
-                    custom = parse_custom_wake_phrases(list(raw))
-                except Exception:
-                    custom = ()
-                self._set_custom_wake_phrases(custom)
-                try:
-                    self._wake.set_custom_phrases(custom)
-                except Exception:
-                    logger.debug("Wake custom phrase update failed", exc_info=True)
-                # Re-resolve the active phrase against the new catalog.
-                resolved = get_wake_phrase(self._wake_phrase, custom).key
-                if resolved != self._wake_phrase:
-                    self._wake_phrase = resolved
-                    try:
-                        self._wake.set_phrase(resolved)
-                    except Exception:
-                        pass
-                self._wake_reload = True
-                self._emit_wake_state()
         elif kind == _CMD_PUSH_TO_TALK:
             self._ptt_requested = True
         elif kind == _CMD_PREEMPT_SPEECH:
@@ -778,7 +726,7 @@ class Assistant:
             self._release_preempt_waiters()
 
     def _wake_label(self) -> str:
-        return get_wake_phrase(self._wake_phrase, self._custom_wake_phrases()).label
+        return get_wake_phrase(self._wake_phrase).label
 
     def _emit_wake_state(self, detail: str = "") -> None:
         if not self._wake_mode:

@@ -39,11 +39,9 @@ Update after every meaningful work session.
 - [x] Settings page shell with sections: General, AI, Voice, Performance, Privacy
 - [x] Keyboard shortcuts and focus states; light/dark switch
 
-## Stage 5.1 - Voice UX fixes (2026-12-19) done
+## Stage 5.1 - Voice UX fix (2026-12-19) done
 
 - [x] Keep voice session/TTS alive when navigating away from Voice page (no stop-on-leave).
-- [x] Settings: Add/Edit/Delete custom wake phrase records (persisted, built-ins protected).
-- [x] Wake engine accepts custom phrase catalog entries; custom model file required (`<key>.onnx`).
 - [x] Verify UI stays responsive, animations are lightweight, Japanese/Nepali text renders
 - [x] UI smoke test / screenshot review (18 Qt smoke tests + real Windows-platform dark/light review), docs updated
 

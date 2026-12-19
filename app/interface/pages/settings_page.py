@@ -101,6 +101,7 @@ class SettingsPage(QWidget):
         self._theme = theme
         self._store = store
         self._bridge = bridge
+        self._wake_phrases = tuple(wake_phrases) if wake_phrases else _DEFAULT_WAKE_PHRASES
         self._section_buttons: dict[str, NavItem] = {}
         self._pages: dict[str, QWidget] = {}
         self._connection_cards: dict[str, ConnectionCard] = {}
@@ -108,22 +109,6 @@ class SettingsPage(QWidget):
 
         # Load settings from bridge
         self._settings = bridge.get_all_settings() if bridge else {}
-
-        base = list(wake_phrases) if wake_phrases else list(_DEFAULT_WAKE_PHRASES)
-        # Merge persisted custom phrases (if any) into the selector list.
-        custom_raw = self._settings.get("voice.custom_wake_phrases", []) if isinstance(self._settings, dict) else []
-        if not isinstance(custom_raw, list):
-            custom_raw = []
-        seen = {k for k, _ in base}
-        for item in custom_raw:
-            if not isinstance(item, dict):
-                continue
-            key = str(item.get("key", "")).strip()
-            label = str(item.get("label", "")).strip()
-            if key and label and key not in seen:
-                base.append((key, label))
-                seen.add(key)
-        self._wake_phrases = list(base)
         self._apply_settings_to_ui()
 
         self._build_ui()
@@ -463,52 +448,15 @@ class SettingsPage(QWidget):
             self._row(card, "Wake word", "Listen for wake phrase when Voice mode is open.", self._wake_toggle)
         )
 
-        # Wake phrase selector with add/edit/delete buttons
         self._wake_phrase = self._combo([label for _, label in self._wake_phrases], [key for key, _ in self._wake_phrases])
         wake_phrase = self._settings.get("voice.wake_phrase", "hey_jarvis")
         idx = self._wake_phrase.findData(wake_phrase)
         if idx >= 0:
             self._wake_phrase.setCurrentIndex(idx)
         self._wake_phrase.currentIndexChanged.connect(self._on_wake_phrase_changed)
-
-        # Wake phrase management buttons
-        wake_btn_row = QHBoxLayout()
-        wake_btn_row.setSpacing(8)
-        self._wake_add_btn = QPushButton("Add", card)
-        self._wake_add_btn.setProperty("variant", "secondary")
-        self._wake_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._wake_add_btn.setToolTip("Add a custom wake phrase")
-        self._wake_add_btn.setIconSize(QSize(15, 15))
-        self._wake_add_btn.clicked.connect(self._add_wake_phrase)
-        apply_button_icon(self._wake_add_btn, "plus", "secondary", self._theme, 15)
-
-        self._wake_edit_btn = QPushButton("Edit", card)
-        self._wake_edit_btn.setProperty("variant", "secondary")
-        self._wake_edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._wake_edit_btn.setToolTip("Edit the selected wake phrase label")
-        self._wake_edit_btn.setIconSize(QSize(15, 15))
-        self._wake_edit_btn.clicked.connect(self._edit_wake_phrase)
-        apply_button_icon(self._wake_edit_btn, "edit", "secondary", self._theme, 15)
-
-        self._wake_delete_btn = QPushButton("Delete", card)
-        self._wake_delete_btn.setProperty("variant", "danger")
-        self._wake_delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._wake_delete_btn.setToolTip("Delete the selected custom wake phrase")
-        self._wake_delete_btn.setIconSize(QSize(15, 15))
-        self._wake_delete_btn.clicked.connect(self._delete_wake_phrase)
-        apply_button_icon(self._wake_delete_btn, "trash", "on_danger", self._theme, 15)
-
-        wake_btn_row.addWidget(self._wake_add_btn)
-        wake_btn_row.addWidget(self._wake_edit_btn)
-        wake_btn_row.addWidget(self._wake_delete_btn)
-        wake_btn_row.addStretch(1)
-
         card_layout.addWidget(
             self._row(card, "Wake phrase", "Phrase that activates the assistant.", self._wake_phrase)
         )
-        card_layout.addLayout(wake_btn_row)
-
-        self._update_wake_buttons()
 
         self._mute_on_start = self._toggle(self._settings.get("voice.mute_on_start", False))
         self._mute_on_start.setAccessibleName("Mute on start")
@@ -1178,15 +1126,6 @@ class SettingsPage(QWidget):
         self._save_setting("voice.silence_timeout_ms", shown)
         self._bridge.set_silence_timeout(shown)
 
-    def _on_wake_phrase_changed(self, index: int) -> None:
-        key = self._wake_phrase.itemData(index)
-        if key:
-            self._wake_phrase_key = str(key)
-            self._save_setting("voice.wake_phrase", str(key))
-            self.wake_phrase_changed.emit(str(key))
-            self._bridge.set_wake_phrase(str(key))
-            self._update_wake_buttons()
-
     def _on_wake_toggled(self, checked: bool) -> None:
         self._wake_enabled = bool(checked)
         if self._privacy_wake_toggle.isChecked() != self._wake_enabled:
@@ -1203,150 +1142,13 @@ class SettingsPage(QWidget):
         self.wake_enabled_changed.emit(bool(checked))
         self._bridge.set_wake_word_enabled(bool(checked))
 
-    def _builtin_wake_keys(self) -> set[str]:
-        return {"hey_jarvis", "alexa", "hey_mycroft", "hey_rhasspy"}
-
-    def _custom_wake_entries(self) -> list[dict[str, str]]:
-        """Return custom (non-built-in) wake phrase records for persistence."""
-        builtins = self._builtin_wake_keys()
-        entries: list[dict[str, str]] = []
-        for key, label in self._wake_phrases:
-            if key in builtins:
-                continue
-            entries.append({"key": key, "label": label, "model_file": f"{key}.onnx"})
-        return entries
-
-    def _persist_custom_wake_phrases(self) -> None:
-        self._save_setting("voice.custom_wake_phrases", self._custom_wake_entries())
-        sync = getattr(self._bridge, "set_custom_wake_phrases", None)
-        if callable(sync):
-            sync(self._custom_wake_entries())
-
-    def _rebuild_wake_phrase_combo(self, select_key: str | None = None) -> None:
-        """Rebuild combo items in-place (keeps the existing widget/layout)."""
-        target = select_key or self._settings.get("voice.wake_phrase", "hey_jarvis")
-        self._wake_phrase.blockSignals(True)
-        self._wake_phrase.clear()
-        for key, label in self._wake_phrases:
-            self._wake_phrase.addItem(label, key)
-        idx = self._wake_phrase.findData(target)
-        if idx < 0:
-            idx = 0
-        self._wake_phrase.setCurrentIndex(max(0, idx))
-        self._wake_phrase.blockSignals(False)
-        current = self._wake_phrase.currentData()
-        if current:
-            self._wake_phrase_key = str(current)
-        self._update_wake_buttons()
-
-    def _update_wake_buttons(self) -> None:
-        """Enable/disable Edit/Delete for custom phrases only."""
-        selected_data = self._wake_phrase.currentData()
-        is_custom = selected_data is not None and str(selected_data) not in self._builtin_wake_keys()
-        self._wake_edit_btn.setEnabled(is_custom)
-        self._wake_delete_btn.setEnabled(is_custom)
-
-    def _add_wake_phrase(self) -> None:
-        """Add a custom wake phrase record.
-
-        Note: custom phrases require a matching openWakeWord ONNX model file named
-        ``<key>.onnx`` in the app's wakeword models directory. Built-in phrases
-        are downloaded automatically; custom ones are only selectable when their
-        model file is present.
-        """
-        from PySide6.QtWidgets import QInputDialog, QMessageBox
-
-        key, ok = QInputDialog.getText(
-            self,
-            "Add custom wake phrase",
-            "Wake phrase key (used as model filename <key>.onnx):",
-        )
-        if not ok or not key.strip():
-            return
-        key = key.strip().lower().replace(" ", "_")
-        if not key:
-            return
-        if any(k == key for k, _ in self._wake_phrases):
-            QMessageBox.warning(self, "Duplicate key", f"A wake phrase with key '{key}' already exists.")
-            return
-        label, ok = QInputDialog.getText(
-            self,
-            "Add custom wake phrase",
-            "Display label:",
-        )
-        if not ok or not label.strip():
-            return
-        label = label.strip()
-        self._wake_phrases = [*self._wake_phrases, (key, label)]
-        self._persist_custom_wake_phrases()
-        self._rebuild_wake_phrase_combo(select_key=key)
-        idx = self._wake_phrase.findData(key)
-        if idx >= 0:
-            self._on_wake_phrase_changed(idx)
-
-    def _edit_wake_phrase(self) -> None:
-        """Edit the label of the currently selected custom wake phrase."""
-        from PySide6.QtWidgets import QInputDialog
-
-        key = str(self._wake_phrase.currentData() or "")
-        if not key or key in self._builtin_wake_keys():
-            return
-        old_label = self._wake_phrase.currentText()
-        new_label, ok = QInputDialog.getText(
-            self,
-            "Edit wake phrase",
-            f"Edit label for '{key}':",
-            QLineEdit.Normal,
-            old_label,
-        )
-        if not ok or not new_label.strip():
-            return
-        new_label = new_label.strip()
-        updated: list[tuple[str, str]] = []
-        for k, l in self._wake_phrases:
-            if k == key:
-                updated.append((k, new_label))
-            else:
-                updated.append((k, l))
-        self._wake_phrases = updated
-        self._persist_custom_wake_phrases()
-        self._rebuild_wake_phrase_combo(select_key=key)
-        self._on_wake_phrase_changed(self._wake_phrase.currentIndex())
-
-    def _delete_wake_phrase(self) -> None:
-        """Delete the currently selected custom wake phrase entry."""
-        from PySide6.QtWidgets import QMessageBox
-
-        key = str(self._wake_phrase.currentData() or "")
-        if not key:
-            return
-        if key in self._builtin_wake_keys():
-            QMessageBox.warning(self, "Cannot delete", "Built-in wake phrases cannot be deleted.")
-            return
-        confirm = ConfirmDialog(
-            self,
-            "Delete wake phrase",
-            f"Delete custom wake phrase '{self._wake_phrase.currentText()}'?",
-            confirm_text="Delete",
-            danger=True,
-        )
-        if confirm.exec() != QDialog.DialogCode.Accepted:
-            return
-        self._wake_phrases = [(k, l) for k, l in self._wake_phrases if k != key]
-        self._persist_custom_wake_phrases()
-        fallback = "hey_jarvis"
-        self._save_setting("voice.wake_phrase", fallback)
-        self._rebuild_wake_phrase_combo(select_key=fallback)
-        self._on_wake_phrase_changed(self._wake_phrase.currentIndex())
-
-    def _on_wake_add(self) -> None:
-        self._add_wake_phrase()
-
-    def _on_wake_edit(self) -> None:
-        self._edit_wake_phrase()
-
-    def _on_wake_delete(self) -> None:
-        self._delete_wake_phrase()
+    def _on_wake_phrase_changed(self, index: int) -> None:
+        key = self._wake_phrase.itemData(index)
+        if key:
+            self._wake_phrase_key = str(key)
+            self._save_setting("voice.wake_phrase", str(key))
+            self.wake_phrase_changed.emit(str(key))
+            self._bridge.set_wake_phrase(str(key))
 
     def _on_mute_on_start_changed(self, checked: bool) -> None:
         self._save_setting("voice.mute_on_start", bool(checked))

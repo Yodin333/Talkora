@@ -25,6 +25,12 @@ Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Pa
 - Provider/model discovery and connection tests run in background via bridge worker and do not mutate the active runtime connection.
 - `app/interface/main_window.py` and `app/interface/bridge.py` still contain none of the forbidden strings (`sounddevice`, `faster_whisper`, `groq`, `kokoro`, `sqlite3`).
 
+## Latest update (2026-12-19)
+
+- Fixed voice navigation: leaving Voice page no longer stops the session, so in-progress TTS continues across page switches (`app/interface/main_window.py`).
+- Wake-word custom add/edit/delete experiment was reverted per user request; wake phrase behavior restored to built-in catalog only.
+- Tests: `298 passed` (`python -m pytest -q`).
+
 ## 2. Remaining Work
 
 ### Immediate (before/with commit)
