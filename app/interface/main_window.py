@@ -192,14 +192,23 @@ class MainWindow(QMainWindow):
         voice.mute_changed.connect(self._bridge.set_muted)
         voice.wake_enabled_changed.connect(self._bridge.set_wake_word_enabled)
         voice.wake_phrase_changed.connect(self._bridge.set_wake_phrase)
+        voice.continuous_listen_changed.connect(self._on_voice_continuous_listen_changed)
         voice.push_to_talk_requested.connect(self._bridge.push_to_talk)
         self._bridge.mic_status_changed.connect(voice.set_mic_status)
         self._bridge.wake_state_changed.connect(voice.set_wake_state)
         self._bridge.wake_detected.connect(voice.on_wake_detected)
+        # Apply persisted continuous-listen setting.
+        try:
+            continuous = bool(self._bridge.get_setting("voice.continuous_listen"))
+        except Exception:
+            continuous = False
+        voice.set_continuous_listen(continuous)
+        settings.set_continuous_listen(continuous)
 
         # Settings voice controls <-> engine (settings calls bridge directly; only sync state from engine)
         self._bridge.wake_state_changed.connect(settings.set_wake_state)
         self._bridge.mic_status_changed.connect(settings.set_mic_status)
+        settings.continuous_listen_changed.connect(voice.set_continuous_listen)
 
         # Translation page <-> engine
         self._bridge.translation_started.connect(translation.on_translation_started)
@@ -290,6 +299,12 @@ class MainWindow(QMainWindow):
         # Pre-start the speech worker so the first spoken text reply loads faster.
         if enabled:
             self._bridge.warmup_tts()
+
+    def _on_voice_continuous_listen_changed(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        settings: SettingsPage = self._pages["settings"]  # type: ignore[assignment]
+        settings.set_continuous_listen(enabled, save=True)
+        self._bridge.set_continuous_listen(enabled)
 
     def _show_voice_page(self) -> None:
         self.show_page("voice")

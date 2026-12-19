@@ -10,7 +10,7 @@ $env:QT_QPA_PLATFORM='offscreen'   # for Qt/UI tests in headless shells
 ```
 
 Unit tests must run without a real API key, microphone, speaker or network.
-Stage 7.5 Part A adds provider-adapter tests (`httpx.MockTransport`), DPAPI/connection-store tests, and Settings AI UI smoke tests. Stage 7.5 Part B adds the Argos catalog cache/offline-fallback tests and catalog install tests. Stage 8 adds profiling, CPU-first tuning, and real Activity metrics. Current baseline is **298 passed**.
+Stage 7.5 Part A adds provider-adapter tests (`httpx.MockTransport`), DPAPI/connection-store tests, and Settings AI UI smoke tests. Stage 7.5 Part B adds the Argos catalog cache/offline-fallback tests and catalog install tests. Stage 8 adds profiling, CPU-first tuning, and real Activity metrics. Current baseline is **318 passed** (after adding 20 continuous-listening tests including persistence/cleanup follow-up on 2026-12-19; prior baselines were 298 / 317).
 
 ## Strategy by layer
 
@@ -487,3 +487,22 @@ speakers can self-trigger wake/barge-in (headphones recommended).
 - **Full suite:** `.\venv\Scripts\python.exe -m pytest -q` -> **298 passed** in 73.5 s; `compileall -q app tests` clean.
 - **Manual smoke (user-reported 2026-12-18):** real GUI (Settings AI + Translation catalog browse/install/remove/translate, no page lag), real network (provider connections + catalog refresh), and restart persistence all worked on the Windows platform.
 - **Stage 8 profiling data** (offscreen, no keys/hardware): `scripts/profile_activity.py` measured 200 timing events in 1.9 ms total (0.010 ms/event), 50 error adds in 12.7 ms total, status refresh in 79.8 ms; RAM 78.6→81.0 MB; CPU sampler ~96% of one core during the loop. These measurements are logged in `DEVELOPMENT_STATUS.md`.
+
+## Continuous listening verification record (2026-12-19, uncommitted)
+
+- **Targeted bug fix:** `app/core/assistant.py` (`_run_direct_listen`) previously snapshotted `continuous` once on entry and checked that stale local flag after each turn with `deadline=None`. Disabling `continuous_listen` while active (mid-turn or during idle waiting) did not stop follow-up listening or restore the capture timeout. Fixed to clear `continuous`/`detail`, restore `timeout_s` when no speech has started, and re-check `self._continuous_listen` after each turn.
+- **New tests (+20, all with fakes / offscreen Qt — no real mic/speaker):**
+  - `tests/unit/test_assistant_continuous_listen.py` (17): multi-turn continuous listening without repeating wake phrase; disabled returns to `awaiting_wake` (requiring wake phrase again); mid-turn disable returns to `awaiting_wake` after current turn; idle-wait disable restores capture timeout; wake processing error & load failure fallbacks intact; mute stops continuous listening and unmute resumes `awaiting_wake`; mute during reply closes mic and prevents follow-up; Push-to-talk remains single-utterance (wake off and wake on) with timeout intact; barge-in captures interrupting utterance and resumes continuous listening; Stop Speaking cancels reply without ending session; no second capture starts while previous turn is processing; state transitions + repeated ON/OFF toggles spawn no duplicate worker loops; shutdown cleans up worker/mic/wake/TTS; `voice.continuous_listen` default (`False`), bool validation, and SQLite persistence.
+  - `tests/unit/test_ui_smoke.py` (+1): `test_voice_and_settings_continuous_listen_controls_sync` (defaults, VoicePage ↔ SettingsPage toggle sync, chip update, wake-off chip, `EngineBridge` forwarding via `FakeAssistant.set_continuous_listen`).
+  - `tests/integration/test_ui_engine_integration.py` (+1): `test_continuous_listen_end_to_end_through_ui` (real `MainWindow` → `EngineBridge` → `Assistant` worker thread + `FakeWake`: enable ON, wake once, 2 consecutive turns without repeating wake, disable OFF mid-turn → returns to `awaiting_wake`).
+- **Results:**
+  - Before fix (new unit tests only): **4 failed, 13 passed** — the 2 disable tests caught the genuine `_run_direct_listen` bug; the other 2 were test-setup mismatches (missing `FakePlayback.finish()` in mute-during-reply test and checking `ValueError` instead of `(ok, err)` from `SettingsStore.set()`).
+  - After fix + test updates: focused suite **94 passed, 1 failed** (the new integration test pushed wake audio before the worker pumped the queued `set_continuous_listen` command; fixed by waiting for `assistant._continuous_listen`, re-run **1 passed in 1.62s**; total **95** focused tests: 17 continuous + 11 wake + 12 wake_word + 38 UI smoke + 17 UI integration).
+  - Full suite: `.\venv\Scripts\python.exe -m compileall -q app tests` clean; `.\venv\Scripts\python.exe -m pytest -q` → **317 passed in 46.92s** (prior baseline: 298 passed).
+- **Manual hardware checks still pending:** automated tests use fakes only. Still need human testing with a physical microphone and speakers/headphones for wake-once multi-turn continuous listening, room-noise false triggers, open-speaker echo/barge-in, Stop Speaking, Mute/Unmute, and ON/OFF toggling mid-session.
+- **Follow-up cleanup & persistence (2026-12-19):**
+  - `MainWindow._on_voice_continuous_listen_changed` now calls `settings.set_continuous_listen(enabled, save=True)` and `self._bridge.set_continuous_listen(enabled)` once; removed duplicate `settings.continuous_listen_changed -> _bridge.set_continuous_listen` connection and unused `MainWindow._on_settings_continuous_listen_changed`; synced `settings.set_continuous_listen(continuous)` on startup.
+  - `SettingsPage._on_continuous_listen_changed` guards `_save_setting` so unchanged values are not rewritten; `SettingsPage.set_continuous_listen(enabled, *, save=False)` updates the toggle silently and cache consistently.
+  - `VoicePage._update_wake_texts` fixed `" ? continuous"` → `" · continuous"`.
+  - Extended `test_voice_and_settings_continuous_listen_controls_sync` and added `test_continuous_listen_persists_from_both_pages_and_restores_on_restart` (+1 integration test: real SQLite `SettingsStore` + `Assistant` + `MainWindow` spy checks confirm exactly 1 write, 1 runtime command, 0 recursive signals, and clean restore on recreate).
+  - Full suite: `.\venv\Scripts\python.exe -m compileall -q app tests` clean; `.\venv\Scripts\python.exe -m pytest -q` → **318 passed in 55.77s** (prior baseline: 317 passed).

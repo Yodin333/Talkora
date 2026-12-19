@@ -90,6 +90,7 @@ _CMD_WARMUP_TTS = "warmup_tts"
 _CMD_PREEMPT_SPEECH = "preempt_speech"
 _CMD_SET_WAKE_ENABLED = "set_wake_enabled"
 _CMD_SET_WAKE_PHRASE = "set_wake_phrase"
+_CMD_SET_CONTINUOUS_LISTEN = "set_continuous_listen"
 _CMD_PUSH_TO_TALK = "push_to_talk"
 _CMD_SET_VAD_SENSITIVITY = "set_vad_sensitivity"
 _CMD_SET_SILENCE_TIMEOUT = "set_silence_timeout"
@@ -157,6 +158,7 @@ class Assistant:
         wake: Any = None,
         wake_enabled: bool = True,
         wake_phrase: str = DEFAULT_WAKE_PHRASE,
+        continuous_listen: bool = False,
         push_to_talk_timeout_s: float = 8.0,
         wake_capture_timeout_s: float = 8.0,
     ) -> None:
@@ -225,6 +227,7 @@ class Assistant:
         self._wake_failure = ""
         self._wake_reload = False
         self._ptt_requested = False
+        self._continuous_listen = bool(continuous_listen)
         self._ptt_timeout_s = max(0.05, float(push_to_talk_timeout_s))
         self._wake_capture_timeout_s = max(0.05, float(wake_capture_timeout_s))
         self._mic_status: tuple[bool, bool, str] | None = None
@@ -362,6 +365,11 @@ class Assistant:
         """Select one of the built-in wake phrases (keyed catalog entry)."""
         self._ensure_worker()
         self._submit((_CMD_SET_WAKE_PHRASE, str(phrase_key)))
+
+    def set_continuous_listen(self, enabled: bool) -> None:
+        """Keep listening after replies without repeating the wake phrase."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_CONTINUOUS_LISTEN, bool(enabled)))
 
     def push_to_talk(self) -> None:
         """Manually activate microphone capture without the wake phrase."""
@@ -581,6 +589,8 @@ class Assistant:
                         logger.debug("Wake phrase selection failed", exc_info=True)
                     self._wake_reload = True
                     self._emit_wake_state()
+        elif kind == _CMD_SET_CONTINUOUS_LISTEN:
+            self._continuous_listen = bool(command[1])
         elif kind == _CMD_PUSH_TO_TALK:
             self._ptt_requested = True
         elif kind == _CMD_PREEMPT_SPEECH:
@@ -1651,16 +1661,45 @@ class Assistant:
         self._run_direct_listen(token, mode="ptt")
 
     def _run_direct_listen(self, token: threading.Event, *, mode: str = "wake") -> None:
-        """Normal VAD/STT listening after wake detection or Push to talk."""
-        detail = "Push-to-talk: speak now." if mode == "ptt" else ""
+        """Normal VAD/STT listening after wake detection or Push to talk.
+
+        When ``continuous_listen`` is enabled (and not muted/wake-disabled), a
+        wake-triggered turn keeps listening for follow-up utterances instead of
+        returning to wake-word waiting. Push-to-talk remains single-utterance.
+        """
+        continuous = bool(self._continuous_listen) and mode == "wake"
+        detail = "Push-to-talk: speak now." if mode == "ptt" else ("Continuous listening" if continuous else "")
         self._set_state(AssistantState.LISTENING, detail)
         timeout_s = self._ptt_timeout_s if mode == "ptt" else self._wake_capture_timeout_s
-        deadline = time.monotonic() + timeout_s
+        deadline = (time.monotonic() + timeout_s) if (mode == "ptt" or not continuous) else None
         speech_started_at: float | None = None
         while self._session_alive(token):
             self._pump_commands()
             if not self._session_alive(token):
                 return
+            if self._ptt_requested:
+                # A capture window is already active (including continuous
+                # listening); consume the redundant Push-to-talk request so it
+                # cannot fire a stray manual capture after returning to wake.
+                self._ptt_requested = False
+            if mode == "wake":
+                if continuous and not self._continuous_listen:
+                    # Disabling continuous listening while active stops follow-up
+                    # capture after the current turn and restores the wait timeout.
+                    continuous = False
+                    detail = ""
+                    if speech_started_at is None:
+                        if deadline is None:
+                            deadline = time.monotonic() + timeout_s
+                        self._set_state(AssistantState.LISTENING, detail)
+                elif not continuous and self._continuous_listen:
+                    # Re-enabling before the current capture window expires keeps
+                    # the conversation going without repeating the wake phrase.
+                    continuous = True
+                    detail = "Continuous listening"
+                    deadline = None
+                    if speech_started_at is None:
+                        self._set_state(AssistantState.LISTENING, detail)
             if self._muted:
                 self._close_mic_for_mute()
                 self._emit_mic_status(False, "Microphone muted")
@@ -1707,9 +1746,9 @@ class Assistant:
                 speech_started_at = None
                 self._vad.reset()
                 self._set_state(AssistantState.LISTENING, detail)
-                deadline = time.monotonic() + (
+                deadline = (time.monotonic() + (
                     self._ptt_timeout_s if mode == "ptt" else self._wake_capture_timeout_s
-                )
+                )) if (mode == "ptt" or not continuous) else None
             elif signal is DetectionSignal.SPEECH_ENDED:
                 capture_s = (
                     time.monotonic() - speech_started_at
@@ -1736,6 +1775,13 @@ class Assistant:
                 if not self._session_alive(token):
                     return
                 self._flush_after_turn()
+                if continuous and self._continuous_listen and self._wake_enabled and not self._muted:
+                    # Stay in conversation: listen for the next utterance without
+                    # requiring the wake phrase again.
+                    self._set_state(AssistantState.LISTENING, "Continuous listening")
+                    speech_started_at = None
+                    deadline = None
+                    continue
                 return
 
     def _flush_after_turn(self) -> None:

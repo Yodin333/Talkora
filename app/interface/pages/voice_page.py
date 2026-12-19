@@ -45,6 +45,7 @@ class VoicePage(QWidget):
     wake_enabled_changed = Signal(bool)
     wake_phrase_changed = Signal(str)
     push_to_talk_requested = Signal()
+    continuous_listen_changed = Signal(bool)
 
     def __init__(
         self,
@@ -54,6 +55,7 @@ class VoicePage(QWidget):
         wake_phrases: tuple[tuple[str, str], ...] | list[tuple[str, str]] | None = None,
         wake_enabled: bool = True,
         wake_phrase: str = "hey_jarvis",
+        continuous_listen: bool = False,
     ) -> None:
         super().__init__(parent)
         self._theme = theme
@@ -70,6 +72,7 @@ class VoicePage(QWidget):
         self._wake_detail = ""
         self._mic_active = False
         self._mic_muted = False
+        self._continuous_listen = bool(continuous_listen)
         self._last_detected_wake: tuple[str, float] = ("", 0.0)
 
         self._build_ui()
@@ -185,6 +188,23 @@ class VoicePage(QWidget):
         self._wake_combo.setToolTip("Built-in local wake phrases")
         self._wake_combo.currentIndexChanged.connect(self._on_wake_phrase_changed)
         wake_row.addWidget(self._wake_combo)
+
+        cont_caption = QLabel("Continuous listen", stage)
+        cont_caption.setObjectName("Caption")
+        cont_caption.setToolTip(
+            "After the wake word is detected once, keep listening for follow-up "
+            "utterances without saying the wake word again (until muted or wake word is turned off)."
+        )
+        wake_row.addSpacing(10)
+        wake_row.addWidget(cont_caption)
+        self._continuous_toggle = ToggleSwitch(self._theme, self._continuous_listen, stage)
+        self._continuous_toggle.setAccessibleName("Continuous listening")
+        self._continuous_toggle.setToolTip(
+            "Say the wake word once, then keep talking without repeating it."
+        )
+        self._continuous_toggle.toggled.connect(self._on_continuous_toggled)
+        wake_row.addWidget(self._continuous_toggle)
+
         self._ptt_btn = QPushButton("Push to talk", stage)
         self._ptt_btn.setProperty("variant", "secondary")
         self._ptt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -361,6 +381,8 @@ class VoicePage(QWidget):
             chip = f"Wake word: {self._wake_label} (unavailable)"
         else:
             chip = f"Wake word: {self._wake_label}"
+        if self._continuous_listen and self._wake_enabled:
+            chip += " · continuous"
         self._wake_chip.setText(chip)
         self._wake_toggle.setToolTip(
             f"Listening for \"{self._wake_label}\"; turn off to keep the microphone "
@@ -371,8 +393,9 @@ class VoicePage(QWidget):
         if self._wake_detail:
             self._wake_chip.setToolTip(self._wake_detail)
         else:
+            extra = " Continuous listen keeps the mic open after the first wake word." if self._continuous_listen else ""
             self._wake_chip.setToolTip(
-                "Local wake-word detection only; audio is never uploaded"
+                "Local wake-word detection only; audio is never uploaded" + extra
             )
         self._ptt_btn.setEnabled(True)
 
@@ -390,6 +413,20 @@ class VoicePage(QWidget):
         self._wake_label = self._wake_combo.itemText(index)
         self._update_wake_texts()
         self.wake_phrase_changed.emit(str(key))
+
+    def _on_continuous_toggled(self, checked: bool) -> None:
+        self._continuous_listen = bool(checked)
+        self._update_wake_texts()
+        self.continuous_listen_changed.emit(bool(checked))
+
+    def set_continuous_listen(self, enabled: bool) -> None:
+        self._continuous_listen = bool(enabled)
+        if hasattr(self, "_continuous_toggle") and self._continuous_toggle.isChecked() != self._continuous_listen:
+            self._continuous_toggle.set_checked_silently(self._continuous_listen)
+        self._update_wake_texts()
+
+    def is_continuous_listen(self) -> bool:
+        return bool(self._continuous_listen)
 
     def _toggle_mute(self) -> None:
         self._mute_btn.toggle()

@@ -78,6 +78,8 @@ SPEC_WAKE_PHRASE = SettingSpec("voice.wake_phrase", "hey_jarvis",
     lambda v: v in ("hey_jarvis", "alexa", "hey_mycroft", "hey_rhasspy"), "Wake phrase key")
 SPEC_MUTE_ON_START = SettingSpec("voice.mute_on_start", False,
     lambda v: isinstance(v, bool), "Start with microphone muted")
+SPEC_CONTINUOUS_LISTEN = SettingSpec("voice.continuous_listen", False,
+    lambda v: isinstance(v, bool), "Keep listening after each reply without repeating wake word")
 
 # ---- Performance ----
 SPEC_WHISPER_MODEL = SettingSpec("performance.whisper_model", "base",
@@ -103,7 +105,7 @@ ALL_SPECS = [
     SPEC_CUSTOM_INSTRUCTIONS, SPEC_REPLY_LANGUAGE,
     SPEC_MIC_DEVICE, SPEC_SPEAKER_DEVICE, SPEC_TTS_VOICE, SPEC_TTS_SPEED,
     SPEC_TTS_LANG, SPEC_VAD_SENSITIVITY, SPEC_SILENCE_TIMEOUT_MS,
-    SPEC_WAKE_ENABLED, SPEC_WAKE_PHRASE, SPEC_MUTE_ON_START,
+    SPEC_WAKE_ENABLED, SPEC_WAKE_PHRASE, SPEC_MUTE_ON_START, SPEC_CONTINUOUS_LISTEN,
     SPEC_WHISPER_MODEL, SPEC_SHOW_TIMINGS, SPEC_DEBUG_LOGGING,
     SPEC_MEMORY_ENABLED, SPEC_SAVE_CONVERSATIONS, SPEC_AUTO_DELETE_DAYS,
 ]

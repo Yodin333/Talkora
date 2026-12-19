@@ -45,6 +45,15 @@ Update after every meaningful work session.
 - [x] Verify UI stays responsive, animations are lightweight, Japanese/Nepali text renders
 - [x] UI smoke test / screenshot review (18 Qt smoke tests + real Windows-platform dark/light review), docs updated
 
+## Continuous listening verification (2026-12-19, uncommitted)
+
+- [x] Inspect existing 7-file continuous listening implementation (`assistant.py`, `bootstrap.py`, `settings.py`, `bridge.py`, `main_window.py`, `settings_page.py`, `voice_page.py`).
+- [x] Fix `_run_direct_listen` bug where disabling `continuous_listen` while active kept looping because of a stale local flag and `deadline=None`.
+- [x] Add automated test coverage (+20 tests: `test_assistant_continuous_listen.py` 17, `test_ui_smoke.py` +1, `test_ui_engine_integration.py` +1) covering continuous ON/OFF, mid-turn/idle disable, wake fallback, mute/unmute, single-utterance PTT, barge-in, Stop Speaking, processing serialization, state transitions, repeated toggles, shutdown, settings validation/persistence, and UI sync/integration.
+- [x] Verify full suite (**318 passed** in 55.77s, prior baselines 298 / 317) and `compileall -q app tests`.
+- [ ] Manual hardware check: real mic wake-once multi-turn continuous listening, room noise, and headphones vs open speakers echo/barge-in.
+- [x] Follow-up cleanup (2026-12-19): fix `" · continuous"` separator in `voice_page.py`, persist `VoicePage` toggle to `SettingsStore` without duplicate writes/recursion, remove duplicate `settings.continuous_listen_changed -> _bridge.set_continuous_listen` connection and unused `_on_settings_continuous_listen_changed` in `main_window.py`, add persistence/restart regression tests.
+
 ## Stage 3 — Existing voice integration ✅ (live Groq + real-model voice loop/barge-in verified; human speaker/headphone check recommended)
 
 - [x] Port microphone capture (16 kHz mono float32, 512-frame blocks, bounded queue) — `app/voice/microphone.py`; unit tests + real device smoke

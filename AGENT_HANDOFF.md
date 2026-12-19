@@ -1,8 +1,8 @@
 # Agent Handoff ? Personal AI
 
 **Last Updated:** 2026-12-19  
-**Git Branch:** `main` (HEAD is the Stage 7.5 commit; Parts A+B committed, clean working tree)  
-**Test Status:** 298 passed (`.\venv\Scripts\python.exe -m pytest -q`, `$env:QT_QPA_PLATFORM='offscreen'`)
+**Git Branch:** `main` (uncommitted working tree: continuous listening + tests/docs awaiting review)
+**Test Status:** 318 passed (`.\venv\Scripts\python.exe -m pytest -q`, `$env:QT_QPA_PLATFORM='offscreen'`)
 
 ---
 
@@ -29,7 +29,14 @@ Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Pa
 
 - Fixed voice navigation: leaving Voice page no longer stops the session, so in-progress TTS continues across page switches (`app/interface/main_window.py`).
 - Wake-word custom add/edit/delete experiment was reverted per user request; wake phrase behavior restored to built-in catalog only.
-- Tests: `298 passed` (`python -m pytest -q`).
+- **Continuous listening (uncommitted, verified by automated tests):**
+  - Preserved existing 7-file implementation (`assistant.py`, `bootstrap.py`, `settings.py`, `bridge.py`, `main_window.py`, `settings_page.py`, `voice_page.py`). Setting `voice.continuous_listen` defaults to `False` (bool, persisted in SQLite when saved from Settings).
+  - **Bug fixed in `app/core/assistant.py` (`_run_direct_listen`):** turning `continuous_listen` OFF while continuous listening was active previously kept looping because the loop checked a stale local `continuous` snapshot and kept `deadline=None`. Now `_run_direct_listen` clears `continuous`/`detail`, restores the capture timeout when idle, and re-checks `self._continuous_listen` after each turn so disabling stops follow-up listening after the current turn completes.
+  - **Behavior verified (fakes, no physical mic/speaker):** wake-word-triggered continuous multi-turn listening without repeating wake phrase; OFF returns to `awaiting_wake` (requiring wake phrase again); wake failure/load fallback intact; mute closes mic and blocks capture/follow-up (unmute resumes `awaiting_wake`); Push-to-talk always remains single-utterance with its timeout; barge-in captures interrupting utterance and resumes continuous listening; Stop Speaking cancels the active reply without ending the session; no parallel capture starts while a turn is processing; repeated ON/OFF toggles spawn no duplicate loops; shutdown cleans up worker/mic/wake/TTS.
+  - **Added 20 tests total:** `tests/unit/test_assistant_continuous_listen.py` (17), `tests/unit/test_ui_smoke.py` (+1), `tests/integration/test_ui_engine_integration.py` (+2, including persistence/restart/no-duplicate regression test).
+  - **Persistence & signal cleanup (2026-12-19 follow-up):** toggling Continuous listening from either `VoicePage` or `SettingsPage` now persists `voice.continuous_listen` exactly once (via `SettingsPage.set_continuous_listen(..., save=True)` from `MainWindow._on_voice_continuous_listen_changed`), syncs both pages silently without recursion, sends exactly one `EngineBridge.set_continuous_listen()` call, and restores on restart. Removed duplicate `settings.continuous_listen_changed -> _bridge.set_continuous_listen` connection and unused `MainWindow._on_settings_continuous_listen_changed`. Fixed `voice_page.py` chip separator from `" ? continuous"` to `" · continuous"`.
+  - **Manual hardware checks still required:** real microphone wake-once multi-turn continuous listening, room noise/false triggers, headphones vs open speakers echo/barge-in, Stop Speaking, Mute/Unmute, and ON/OFF toggling mid-session.
+  - **Tests:** `318 passed` in 55.77s (`compileall -q app tests` clean; previous baseline 317 passed). No commit made — awaiting user approval.
 
 ## 2. Remaining Work
 

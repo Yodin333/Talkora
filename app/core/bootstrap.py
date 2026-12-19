@@ -129,6 +129,7 @@ def create_assistant(
         wake=wake,
         wake_enabled=settings_store.get("voice.wake_enabled"),
         wake_phrase=settings_store.get("voice.wake_phrase"),
+        continuous_listen=settings_store.get("voice.continuous_listen"),
         system_prompt=system_prompt,
         voice=voice,
         speed=speed,

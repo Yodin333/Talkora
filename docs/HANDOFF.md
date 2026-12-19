@@ -1,8 +1,22 @@
 # Handoff — Personal AI
 
-**Date:** 2026-12-18
-**Session covered:** Stage 8 optimization, instrumentation and stability hardening (on top of Stages 0–7.5)
-**Repository:** `C:\Users\user\Desktop\AI assistent` (Git, branch `main`)
+**Date:** 2026-12-19
+**Session covered:** Continuous listening verification, targeted runtime bug fix, and automated test coverage (on top of Stages 0–9)
+**Repository:** `C:\Users\user\Desktop\AI assistent` (Git, branch `main`, uncommitted changes awaiting approval)
+
+## Continuous Listening Update (2026-12-19)
+
+- **Status:** Implemented in 7 uncommitted files (`app/core/assistant.py`, `app/core/bootstrap.py`, `app/core/settings.py`, `app/interface/bridge.py`, `app/interface/main_window.py`, `app/interface/pages/settings_page.py`, `app/interface/pages/voice_page.py`) and verified with automated tests (**318 passed** vs prior baselines 298 / 317). Not committed yet.
+- **Setting:** `voice.continuous_listen` (bool, default `False`) in `SettingsStore`, applied at startup in `bootstrap.py`, forwarded via `EngineBridge.set_continuous_listen()`.
+- **Behavior:**
+  - When ON and wake word is enabled, saying the wake phrase once opens continuous `LISTENING` (`"Continuous listening"`). Follow-up turns skip the wake phrase and stay in the same loop with no idle capture deadline.
+  - When OFF, each wake-word turn returns to `awaiting_wake` and the next turn requires the wake phrase again.
+  - **Bug fixed (`app/core/assistant.py`, `_run_direct_listen`):** disabling continuous listening mid-turn or while waiting silently previously left the stale local `continuous=True` flag active and `deadline=None`. Now it clears `continuous`/`detail`, restores `timeout_s` when no speech has started, and checks `self._continuous_listen` after each turn so disabling stops follow-up listening after the current turn completes.
+  - **Push-to-talk:** always single-utterance (`mode == "ptt"`) with its timeout, even when `continuous_listen=True`.
+  - **Mute / wake failure / barge-in / Stop Speaking:** mute closes the mic and blocks new capture (unmute resumes `awaiting_wake`); wake load/process failures fall back to Push-to-talk; barge-in captures synchronously and resumes continuous listening; Stop Speaking cancels the active reply without ending the session; no second capture starts while a turn is processing; repeated ON/OFF toggles do not duplicate loops; shutdown cleans up worker/mic/wake/TTS.
+- **Tests added (+20):** `tests/unit/test_assistant_continuous_listen.py` (17), `tests/unit/test_ui_smoke.py` (+1), `tests/integration/test_ui_engine_integration.py` (+2).
+- **Persistence & cleanup (2026-12-19 follow-up):** toggling from either `VoicePage` or `SettingsPage` persists `voice.continuous_listen` once, keeps both pages synchronized without recursive signals or duplicate bridge calls, and restores cleanly on restart. Removed duplicate `settings.continuous_listen_changed -> _bridge.set_continuous_listen` connection and unused `MainWindow._on_settings_continuous_listen_changed`. Fixed `voice_page.py` separator (`" ? continuous"` → `" · continuous"`).
+- **Not yet verified on real hardware:** human microphone wake-once multi-turn flow, room noise, and headphones vs open speakers echo/barge-in in continuous mode.
 
 ## TL;DR for the next agent (Stages 0–5 baseline)
 

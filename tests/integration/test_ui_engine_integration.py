@@ -389,6 +389,75 @@ def test_wake_word_end_to_end_through_ui(make_stack):
     assert "Push-to-talk" in voice._description.text()
 
 
+def test_continuous_listen_end_to_end_through_ui(make_stack):
+    from tests.unit.test_assistant_wake import WAKE_PHRASE_CHUNK, FakeWake
+
+    wake = FakeWake()
+    stack = make_stack(
+        replies=["返事一", "返事二", "返事三"],
+        stt_texts=["一回目", "二回目", "三回目"],
+        wake=wake,
+    )
+    window = stack.window
+    voice = window.voice_page()
+
+    window.show_page("voice", animate=False)
+    assert stack.pump_until(lambda: voice.state == "awaiting_wake" and stack.mic.active)
+    assert not voice.is_continuous_listen()
+
+    # Enable continuous listening from the Voice page toggle.
+    voice._continuous_toggle.click()
+    QApplication.processEvents()
+    assert voice.is_continuous_listen()
+    assert window.settings_page()._continuous_listen.isChecked()
+    assert stack.pump_until(lambda: stack.assistant._continuous_listen)
+
+    # Say wake word once -> complete two turns without repeating the wake phrase.
+    stack.mic.push(WAKE_PHRASE_CHUNK)
+    assert stack.pump_until(lambda: voice.state == "listening" and "Continuous listening" in voice._description.text())
+    assert stack.pump_until(lambda: voice.last_detected_wake()[0] == "Hey Jarvis")
+    wake_calls_after_trigger = stack.wake.process_calls
+
+    stack.push_utterance()
+    assert stack.pump_until(lambda: voice.state == "speaking" and stack.playback.playing and len(stack.stt.calls) == 1)
+    stack.playback.finish()
+    assert stack.pump_until(lambda: voice.state == "listening" and "Continuous listening" in voice._description.text())
+
+    stack.push_utterance()
+    assert stack.pump_until(lambda: voice.state == "speaking" and stack.playback.playing and len(stack.stt.calls) == 2)
+    assert stack.wake.process_calls == wake_calls_after_trigger
+
+    # Turn continuous listening OFF during the second turn -> returns to awaiting_wake.
+    voice._continuous_toggle.click()
+    QApplication.processEvents()
+    assert not voice.is_continuous_listen()
+    assert not window.settings_page()._continuous_listen.isChecked()
+    assert stack.pump_until(lambda: not stack.assistant._continuous_listen)
+
+    stack.playback.finish()
+    assert stack.pump_until(lambda: voice.state == "awaiting_wake")
+    assert stack.mic.active
+    assert len(stack.stt.calls) == 2
+
+    # Re-enable, wake once, then disable while idle waiting: the Voice page detail
+    # must stop showing "Continuous listening" immediately, then return to wake wait.
+    voice._continuous_toggle.click()
+    QApplication.processEvents()
+    assert stack.pump_until(lambda: stack.assistant._continuous_listen)
+    stack.mic.push(WAKE_PHRASE_CHUNK)
+    assert stack.pump_until(
+        lambda: voice.state == "listening" and "Continuous listening" in voice._description.text()
+    )
+    voice._continuous_toggle.click()
+    QApplication.processEvents()
+    assert stack.pump_until(lambda: not stack.assistant._continuous_listen)
+    assert stack.pump_until(
+        lambda: voice.state == "listening" and "Continuous listening" not in voice._description.text()
+    ), voice._description.text()
+    assert stack.pump_until(lambda: voice.state == "awaiting_wake")
+    assert len(stack.stt.calls) == 2
+
+
 def test_voice_barge_in_and_stop_end_to_end_through_ui(make_stack):
     stack = make_stack(
         replies=["最初の返事", "二番目の返事"],
@@ -906,4 +975,140 @@ def test_app_opens_on_new_chat_when_previous_conversations_exist(qt_app, tmp_pat
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QApplication.processEvents()
+        db.close()
+
+
+def test_continuous_listen_persists_from_both_pages_and_restores_on_restart(qt_app, tmp_path):
+    from app.core.settings import create_settings_store
+    from app.storage import create_history_store, create_memory_store, create_test_database
+    from tests.unit.test_assistant import FakeMic, FakePlayback, FakeProvider, FakeSTT, FakeTTS, FakeVad, VAD_CONFIG
+
+    db = create_test_database(tmp_path)
+
+    def build_window():
+        history_store = create_history_store(db)
+        memory_store = create_memory_store(db)
+        settings_store = create_settings_store(db)
+
+        set_calls: list[tuple[str, object]] = []
+        orig_set = settings_store.set
+
+        def spy_set(key, value):
+            set_calls.append((key, value))
+            return orig_set(key, value)
+
+        settings_store.set = spy_set  # type: ignore[method-assign]
+
+        audio = AudioManager(microphone_factory=FakeMic, playback=FakePlayback())
+        assistant = Assistant(
+            audio=audio,
+            vad=FakeVad(),
+            stt=FakeSTT(),
+            tts=FakeTTS(tmp_path),
+            provider=FakeProvider(replies=["ok"]),
+            continuous_listen=settings_store.get("voice.continuous_listen"),
+            vad_config=VAD_CONFIG,
+            error_display_s=0.15,
+            interrupted_display_s=0.08,
+            poll_interval_s=0.01,
+        )
+        assistant._history_store = history_store
+        assistant._memory_store = memory_store
+        assistant._settings_store = settings_store
+
+        cmd_calls: list[bool] = []
+        orig_cmd = assistant.set_continuous_listen
+
+        def spy_cmd(enabled):
+            cmd_calls.append(bool(enabled))
+            return orig_cmd(enabled)
+
+        assistant.set_continuous_listen = spy_cmd  # type: ignore[method-assign]
+
+        bridge = EngineBridge(assistant)
+        theme = ThemeManager("dark", qt_app)
+        theme.apply(qt_app)
+        window = MainWindow(theme, bridge=bridge)
+        window.show()
+        qt_app.processEvents()
+        return window, assistant, settings_store, set_calls, cmd_calls
+
+    def teardown(window):
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+
+    try:
+        # 1. Start fresh (default False), toggle ON from VoicePage -> persists once, syncs Settings, 1 command.
+        win1, asst1, store1, writes1, cmds1 = build_window()
+        voice1 = win1.voice_page()
+        settings1 = win1.settings_page()
+        voice_signals: list[bool] = []
+        settings_signals: list[bool] = []
+        voice1.continuous_listen_changed.connect(voice_signals.append)
+        settings1.continuous_listen_changed.connect(settings_signals.append)
+
+        assert not voice1.is_continuous_listen()
+        assert not settings1._continuous_listen.isChecked()
+        assert writes1 == []
+        assert cmds1 == []
+
+        voice1._continuous_toggle.click()
+        qt_app.processEvents()
+        assert voice1.is_continuous_listen()
+        assert settings1._continuous_listen.isChecked()
+        assert " · continuous" in voice1._wake_chip.text()
+        assert "?" not in voice1._wake_chip.text()
+        assert store1.get("voice.continuous_listen") is True
+        assert writes1 == [("voice.continuous_listen", True)]
+        assert cmds1 == [True]
+        assert voice_signals == [True]
+        assert settings_signals == []
+        assert wait_until(lambda: asst1._continuous_listen is True)
+        teardown(win1)
+
+        # 2. Recreate SettingsStore + Assistant + MainWindow -> True is restored without writes.
+        win2, asst2, store2, writes2, cmds2 = build_window()
+        voice2 = win2.voice_page()
+        settings2 = win2.settings_page()
+        voice_signals2: list[bool] = []
+        settings_signals2: list[bool] = []
+        voice2.continuous_listen_changed.connect(voice_signals2.append)
+        settings2.continuous_listen_changed.connect(settings_signals2.append)
+
+        assert voice2.is_continuous_listen()
+        assert voice2._continuous_toggle.isChecked()
+        assert settings2._continuous_listen.isChecked()
+        assert " · continuous" in voice2._wake_chip.text()
+        assert asst2._continuous_listen is True
+        assert writes2 == []
+        assert cmds2 == []
+
+        # Toggle OFF from SettingsPage -> persists once, syncs VoicePage, 1 command, no recursion.
+        win2.show_page("settings", animate=False)
+        settings2._section_buttons["voice"].click()
+        qt_app.processEvents()
+        settings2._continuous_listen.click()
+        qt_app.processEvents()
+        assert not settings2._continuous_listen.isChecked()
+        assert not voice2.is_continuous_listen()
+        assert "continuous" not in voice2._wake_chip.text()
+        assert store2.get("voice.continuous_listen") is False
+        assert writes2 == [("voice.continuous_listen", False)]
+        assert cmds2 == [False]
+        assert voice_signals2 == []
+        assert settings_signals2 == [False]
+        assert wait_until(lambda: asst2._continuous_listen is False)
+        teardown(win2)
+
+        # 3. Recreate again -> False is restored cleanly on both pages and Assistant.
+        win3, asst3, _store3, writes3, cmds3 = build_window()
+        assert not win3.voice_page().is_continuous_listen()
+        assert not win3.settings_page()._continuous_listen.isChecked()
+        assert asst3._continuous_listen is False
+        assert writes3 == []
+        assert cmds3 == []
+        teardown(win3)
+    finally:
         db.close()

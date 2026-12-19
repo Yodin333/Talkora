@@ -85,6 +85,7 @@ class SettingsPage(QWidget):
     theme_requested = Signal(str)
     wake_enabled_changed = Signal(bool)
     wake_phrase_changed = Signal(str)
+    continuous_listen_changed = Signal(bool)
     settings_changed = Signal(str, object)
     timings_visibility_changed = Signal(bool)
 
@@ -456,6 +457,18 @@ class SettingsPage(QWidget):
         self._wake_phrase.currentIndexChanged.connect(self._on_wake_phrase_changed)
         card_layout.addWidget(
             self._row(card, "Wake phrase", "Phrase that activates the assistant.", self._wake_phrase)
+        )
+
+        self._continuous_listen = self._toggle(self._settings.get("voice.continuous_listen", False))
+        self._continuous_listen.setAccessibleName("Continuous listening")
+        self._continuous_listen.toggled.connect(self._on_continuous_listen_changed)
+        card_layout.addWidget(
+            self._row(
+                card,
+                "Continuous listening",
+                "After the wake word is heard once, keep listening for follow-ups without repeating it (until muted or wake word is turned off).",
+                self._continuous_listen,
+            )
         )
 
         self._mute_on_start = self._toggle(self._settings.get("voice.mute_on_start", False))
@@ -1133,6 +1146,22 @@ class SettingsPage(QWidget):
         self._save_setting("voice.wake_enabled", bool(checked))
         self.wake_enabled_changed.emit(bool(checked))
         self._bridge.set_wake_word_enabled(bool(checked))
+
+    def _on_continuous_listen_changed(self, checked: bool) -> None:
+        enabled = bool(checked)
+        if self._settings.get("voice.continuous_listen") != enabled:
+            self._save_setting("voice.continuous_listen", enabled)
+        self.continuous_listen_changed.emit(enabled)
+        self._bridge.set_continuous_listen(enabled)
+
+    def set_continuous_listen(self, enabled: bool, *, save: bool = False) -> None:
+        enabled = bool(enabled)
+        if hasattr(self, "_continuous_listen") and self._continuous_listen.isChecked() != enabled:
+            self._continuous_listen.set_checked_silently(enabled)
+        if save and self._settings.get("voice.continuous_listen") != enabled:
+            self._save_setting("voice.continuous_listen", enabled)
+        else:
+            self._settings["voice.continuous_listen"] = enabled
 
     def _on_privacy_wake_toggled(self, checked: bool) -> None:
         self._wake_enabled = bool(checked)

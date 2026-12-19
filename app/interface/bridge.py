@@ -633,6 +633,11 @@ class EngineBridge(QObject):
     def set_wake_phrase(self, phrase: str) -> None:
         self._assistant.set_wake_phrase(str(phrase))
 
+    def set_continuous_listen(self, enabled: bool) -> None:
+        setter = getattr(self._assistant, "set_continuous_listen", None)
+        if callable(setter):
+            setter(bool(enabled))
+
     def push_to_talk(self) -> None:
         self._assistant.push_to_talk()
 

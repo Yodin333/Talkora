@@ -1,7 +1,7 @@
 # Development Status
 
-**Last updated:** 2026-12-18
-**Current stage:** Stages 0–7.5 and **Stage 8 (optimization/instrumentation/stability)** complete; full suite **298 passed**, `compileall` clean; next: Stage 9 web-readiness/FastAPI contract docs. Human mic/speaker/room-noise checks remain recommended.
+**Last updated:** 2026-12-19
+**Current stage:** Stages 0–9 complete; **continuous listening** implemented (uncommitted) and verified with automated tests (**318 passed** in 55.77s, `compileall` clean). Human mic/speaker/room-noise checks remain recommended; no commit made yet.
 **Pending user input:** none blocking. Human hardware checks still
 recommended: speak to Voice mode with the real microphone, try the wake word
 with real room noise, compare barge-in on headphones vs laptop speakers, and
@@ -11,6 +11,14 @@ language and selectable Kokoro voices. Stage 7.5 Part A adds multi-provider
 saved connections (Online/Local), DPAPI-encrypted API keys, model discovery,
 connection tests, hot-switching and optional single-hop backup fallback.
 Part B added a browsable/downloadable Argos translation model catalog.
+
+### Continuous listening verification (2026-12-19, uncommitted)
+- **Setting:** `voice.continuous_listen` (bool, default `False`) in `SettingsStore`, applied at startup in `bootstrap.py`, forwarded via `EngineBridge.set_continuous_listen()`, exposed on both `VoicePage` and `SettingsPage` (Voice section).
+- **Behavior:** Wake-word-triggered turns stay in `LISTENING` (`"Continuous listening"`) across multiple turns without repeating the wake phrase; OFF returns to `awaiting_wake`; Push-to-talk always stays single-utterance with its timeout; mute closes the mic and prevents capture/follow-up (unmute resumes `awaiting_wake`); wake failure fallbacks remain intact; barge-in captures synchronously and resumes continuous listening; Stop Speaking cancels the active reply without ending the session; shutdown terminates worker/mic/wake/TTS cleanly.
+- **Bug fixed (`app/core/assistant.py`, `_run_direct_listen`):** turning continuous listening OFF while active previously left a stale local `continuous=True` flag and `deadline=None`. Fixed to clear `continuous`/`detail`, restore the capture timeout when idle, and check `self._continuous_listen` after each turn.
+- **Tests:** +20 new tests (`tests/unit/test_assistant_continuous_listen.py` 17, `tests/unit/test_ui_smoke.py` +1, `tests/integration/test_ui_engine_integration.py` +2). Full suite: **318 passed** in 55.77s (vs prior baselines 298 / 317); `compileall -q app tests` clean.
+- **Persistence & cleanup (2026-12-19 follow-up):** toggling from either `VoicePage` or `SettingsPage` persists `voice.continuous_listen` once, syncs both pages silently without recursion, sends one bridge command, and restores on restart; removed duplicate `MainWindow` connection and unused `_on_settings_continuous_listen_changed`; fixed `voice_page.py` separator (`" ? continuous"` → `" · continuous"`).
+- **Manual checks still needed:** real mic/speaker multi-turn continuous listening, room noise, echo/barge-in on headphones vs speakers. Only automated tests with fakes were run.
 
 ### Stage 8 — optimization, instrumentation, stability (complete)
 - **Live Activity page:** `ActivityPage` now renders real `TimingEvent` data (first audio, STT, first token, text complete, total, RAM and CPU), starts with `—` before any turn, shows generic service status via `EngineBridge.engine_status_snapshot()`, and records bounded timestamped safe errors. `performance.show_timings` hides/shows the metric grid.

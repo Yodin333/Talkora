@@ -95,6 +95,9 @@ class FakeAssistant:
     def set_wake_phrase(self, phrase) -> None:
         self.calls.append(("set_wake_phrase", str(phrase)))
 
+    def set_continuous_listen(self, enabled) -> None:
+        self.calls.append(("set_continuous_listen", bool(enabled)))
+
     def push_to_talk(self) -> None:
         self.calls.append(("push_to_talk",))
 
@@ -1200,6 +1203,58 @@ def test_settings_wake_controls_and_mic_status(window, qt_app, fake_assistant):
     settings.wake_selector().setCurrentIndex(settings.wake_selector().findData("hey_jarvis"))
     qt_app.processEvents()
     assert fake_assistant.named("set_wake_phrase") == [("set_wake_phrase", "hey_jarvis")]
+
+
+def test_voice_and_settings_continuous_listen_controls_sync(window, qt_app, fake_assistant):
+    window.show_page("voice", animate=False)
+    qt_app.processEvents()
+    voice = window.voice_page()
+    settings = window.settings_page()
+
+    # Default is off on both pages.
+    assert not voice.is_continuous_listen()
+    assert not voice._continuous_toggle.isChecked()
+    assert not settings._continuous_listen.isChecked()
+
+    voice_signals: list[bool] = []
+    settings_signals: list[bool] = []
+    voice.continuous_listen_changed.connect(voice_signals.append)
+    settings.continuous_listen_changed.connect(settings_signals.append)
+
+    # Toggling ON from Voice page updates chip, syncs Settings toggle and forwards to engine once.
+    voice._continuous_toggle.click()
+    qt_app.processEvents()
+    assert voice.is_continuous_listen()
+    assert " · continuous" in voice._wake_chip.text()
+    assert "?" not in voice._wake_chip.text()
+    assert settings._continuous_listen.isChecked()
+    assert voice_signals == [True]
+    assert settings_signals == []
+    assert fake_assistant.named("set_continuous_listen") == [("set_continuous_listen", True)]
+
+    # Disabling wake word hides the continuous suffix in the chip.
+    fake_assistant.emit(WakeStateChanged(False, "hey_jarvis", "Hey Jarvis", True, ""))
+    qt_app.processEvents()
+    assert voice._wake_chip.text() == "Wake word: Off"
+    fake_assistant.emit(WakeStateChanged(True, "hey_jarvis", "Hey Jarvis", True, ""))
+    qt_app.processEvents()
+    assert " · continuous" in voice._wake_chip.text()
+
+    # Toggling OFF from Settings syncs back to Voice page and forwards to engine exactly once.
+    window.show_page("settings", animate=False)
+    settings._section_buttons["voice"].click()
+    qt_app.processEvents()
+    settings._continuous_listen.click()
+    qt_app.processEvents()
+    assert not settings._continuous_listen.isChecked()
+    assert not voice.is_continuous_listen()
+    assert "continuous" not in voice._wake_chip.text()
+    assert voice_signals == [True]
+    assert settings_signals == [False]
+    assert fake_assistant.named("set_continuous_listen") == [
+        ("set_continuous_listen", True),
+        ("set_continuous_listen", False),
+    ]
 
 
 def test_settings_delete_history_clears_everything(window, qt_app, monkeypatch):
