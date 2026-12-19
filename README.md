@@ -91,16 +91,17 @@ Auto-detect is available for speech recognition. Reply language defaults to resp
 
 ## Screenshots
 
-Application screenshots will go here. Add images to `assets/screenshots/` and reference them:
-
-```markdown
+### Chat Page
 ![Chat page](assets/screenshot/chat.png)
-![voice page](assets/screenshot/voice.png)
-![Chat page](assets/screenshot/Translation.png)  
-![Settings page](assets/screenshot/setting.png)
-```
 
-No screenshots are currently included in the repository. Contributions welcome.
+### Voice Page
+![Voice page](assets/screenshot/voice.png)
+
+### Translation Page
+![Translation page](assets/screenshot/Translation.png)
+
+### Settings Page
+![Settings page](assets/screenshot/setting.png)
 
 ## Installation and setup
 
