@@ -25,6 +25,15 @@ from ..components.message_bubble import MessageBubble
 from ..stores import UIConversation, UIMessage, StoreInterface
 from ..themes.manager import ThemeManager
 
+
+def _format_clock(dt) -> str:
+    """Format datetime as HH:MM."""
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt.replace('Z', '+00:00'))
+    if dt is None:
+        return ""
+    return dt.strftime("%H:%M")
+
 _TITLE_LIMIT = 34
 
 
@@ -65,6 +74,7 @@ class ChatPage(QWidget):
         self._entries: list[tuple[UIMessage, MessageBubble]] = []
         self._conversation_id: str | None = None
         self._busy = False
+        self._save_conversations = True
 
         # In-flight assistant reply (placeholder created on ReplyStarted).
         self._stream_bubble: MessageBubble | None = None
@@ -75,7 +85,33 @@ class ChatPage(QWidget):
 
         self._build_ui()
         self._store.conversations_changed.connect(self._on_store_changed)
+        self._load_settings()
         self.new_conversation()
+
+    def _load_settings(self) -> None:
+        """Load settings that affect chat behavior."""
+        store = self._bridge.settings_store()
+        if store:
+            self._save_conversations = store.get("privacy.save_conversations")
+            # Re-read on settings change
+            self._bridge.settings_changed.connect(self._on_settings_changed)
+
+    def _on_settings_changed(self) -> None:
+        store = self._bridge.settings_store()
+        if store:
+            self._save_conversations = store.get("privacy.save_conversations")
+
+    def restore_last_conversation(self) -> None:
+        """Restore the most recent conversation on startup if save_conversations is enabled."""
+        if not self._save_conversations:
+            self.new_conversation()
+            return
+        conversations = self._store.conversations
+        if conversations:
+            # Load the most recent conversation (first in list = most recent)
+            self.load_conversation(conversations[0].id)
+        else:
+            self.new_conversation()
 
     # ------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
@@ -207,11 +243,12 @@ class ChatPage(QWidget):
             self._conversation_id = conversation.id
         for _message, bubble in self._entries:
             bubble.set_retry_visible(False)
-        user_message = UIMessage("user", cleaned, datetime.now())
+        user_message = UIMessage(role="user", content=cleaned, timestamp=datetime.now())
         # Add to store
-        self._add_message_to_store(conversation, user_message)
+        stored_message = self._store.add_message(conversation.id, user_message)
+        if stored_message and stored_message.id:
+            user_message.id = stored_message.id
         self._insert_bubble(user_message)
-        self._store.conversations_changed.emit()
         self._emit_history()
         self._scroll_to_bottom()
 
@@ -224,15 +261,17 @@ class ChatPage(QWidget):
             self._conversation_id = conversation.id
         for _message, bubble in self._entries:
             bubble.set_retry_visible(False)
-        message = UIMessage("assistant", "", datetime.now())
-        conversation.messages.append(message)  # type: ignore[attr-defined]
+        message = UIMessage(role="assistant", content="", timestamp=datetime.now())
+        # Add placeholder to store
+        stored_message = self._store.add_message(conversation.id, message)
+        if stored_message and stored_message.id:
+            message.id = stored_message.id
         bubble = self._insert_bubble(message, show_retry=False)
         bubble.setVisible(False)
         self._stream_message = message
         self._stream_bubble = bubble
         self._stream_error_text = ""
         self._set_busy(True)
-        self._store.conversations_changed.emit()
         self._scroll_to_bottom()
 
     def on_reply_delta(self, text: str) -> None:
@@ -256,16 +295,15 @@ class ChatPage(QWidget):
             return
 
         final_text = (text or "").strip()
+        conversation = self._current_conversation()
         if final_text:
             message.content = final_text
             bubble.set_content(final_text)
             bubble.setVisible(True)
             bubble.set_retry_visible(True)
-            conversation = self._current_conversation()
             if conversation is not None:
                 # Update message in store
-                self._update_message_in_store(conversation, message)
-                self._store.conversations_changed.emit()
+                self._store.update_message(conversation.id, message)
             self._emit_history()
             if self._speech_after_reply and not cancelled:
                 # The text reply is final; the engine now speaks it (GENERATING_SPEECH
@@ -276,6 +314,9 @@ class ChatPage(QWidget):
             self._speech_after_reply = False
         elif error_text:
             # Keep the error message visible, but never send it back as assistant history.
+            # Remove the placeholder from store if it was added
+            if conversation is not None and message.id:
+                self._store.delete_message(conversation.id, message.id)
             message.content = ""
             bubble.set_content(error_text)
             bubble.setVisible(True)
@@ -283,10 +324,8 @@ class ChatPage(QWidget):
             self._speech_after_reply = False
         else:
             self._remove_entry(bubble)
-            conversation = self._current_conversation()
-            if conversation is not None:
-                # Remove from store
-                self._remove_message_from_store(conversation, message)
+            if conversation is not None and message.id:
+                self._store.delete_message(conversation.id, message.id)
             self._speech_after_reply = False
         self._set_busy(False)
         self._scroll_to_bottom()
@@ -369,11 +408,12 @@ class ChatPage(QWidget):
             conversation = self._store.create_conversation(_short_title(text))
             self._conversation_id = conversation.id
 
-        user_message = UIMessage("user", text, datetime.now())
-        self._add_message_to_store(conversation, user_message)
+        user_message = UIMessage(role="user", content=text, timestamp=datetime.now())
+        stored_message = self._store.add_message(conversation.id, user_message)
+        if stored_message and stored_message.id:
+            user_message.id = stored_message.id
         self._insert_bubble(user_message)
         self._composer.clear()
-        self._store.conversations_changed.emit()
         self._emit_history()
         self._scroll_to_bottom()
         speak = self._composer.speak_replies()
@@ -393,11 +433,11 @@ class ChatPage(QWidget):
         if conversation is None:
             return
         # Remove from store
-        self._remove_message_from_store(conversation, message)
+        if message.id:
+            self._store.delete_message(conversation.id, message.id)
         self._remove_entry(widget)
-        self._store.conversations_changed.emit()
-        history_before = self.history()
         self._emit_history()
+        history_before = self.history()
         speak = self._composer.speak_replies()
         self._speech_after_reply = speak
         self._set_busy(True)
@@ -406,33 +446,6 @@ class ChatPage(QWidget):
     def _on_store_changed(self) -> None:
         if self._conversation_id is not None and self._store.get_conversation(self._conversation_id) is None:
             self.new_conversation()
-
-    def _add_message_to_store(self, conversation: UIConversation, message: UIMessage) -> None:
-        """Add a message to the store."""
-        if hasattr(self._store, '_history') and self._store._history:
-            # Real history store adapter
-            self._store._history._store.add_message(
-                int(conversation.id),
-                message.role,
-                message.content,
-                modality="voice" if hasattr(message, '_voice') else "text",
-            )
-        elif hasattr(self._store, '_store') and hasattr(self._store._store, 'add_message'):
-            # Mock store adapter
-            from ..mock_data import MockMessage
-            mock_msg = MockMessage(message.role, message.content, message.timestamp)
-            self._store._store.get_conversation(conversation.id).messages.append(mock_msg)  # type: ignore
-
-    def _update_message_in_store(self, conversation: UIConversation, message: UIMessage) -> None:
-        """Update a message in the store (content already updated in memory)."""
-        # For real store, we'd need to update the DB. For now, the message is in memory
-        # and will be persisted when the conversation is saved.
-        pass
-
-    def _remove_message_from_store(self, conversation: UIConversation, message: UIMessage) -> None:
-        """Remove a message from the store."""
-        # For real store, would need to delete from DB
-        pass
 
     def _scroll_to_bottom(self) -> None:
         def _do() -> None:

@@ -196,7 +196,8 @@ def test_live_status_labels_replace_preview_text(window, qt_app):
     sidebar_text = " ".join(label.text() for label in window.sidebar().findChildren(QLabel))
     assert "UI preview" not in sidebar_text
     assert "demo data" not in sidebar_text.lower()
-    assert "Local voice" in sidebar_text
+    # Sidebar now shows dynamic AI provider status; accept either configured or unconfigured state
+    assert any(keyword in sidebar_text for keyword in ("Local voice", "Unconfigured", "Groq", "OpenAI", "Custom"))
     chat_text = " ".join(label.text() for label in window.chat_page().findChildren(QLabel))
     assert "Stage 3" not in " ".join(
         label.text() for label in window.chat_page()._empty.findChildren(QLabel)
@@ -309,13 +310,15 @@ def test_repeated_animated_page_switches(window, qt_app):
 # ----------------------------------------------------------------------- chat
 def test_chat_starts_on_new_conversation_and_loads_history_on_request(window, qt_app):
     chat = window.chat_page()
-    # App opens on a fresh new conversation even when saved history exists.
-    assert chat._conversation_id is None
-    assert chat._entries == []
-    assert not chat._empty_wrap.isHidden()
-    assert window.bridge().snapshot_history() == []
+    # App now restores the most recent conversation on startup (persistence feature).
+    # The mock store has conversations, so one should be loaded.
+    assert chat._conversation_id is not None
+    assert len(chat._entries) > 0
+    assert chat._empty_wrap.isHidden()
+    # History should be synced to bridge
+    assert len(window.bridge().snapshot_history()) > 0
 
-    # Opening a saved conversation loads its messages and syncs bridge history.
+    # Can still explicitly load a specific conversation
     chat.load_conversation(window.store().conversations[0].id)
     qt_app.processEvents()
     assert len(chat._entries) == 6

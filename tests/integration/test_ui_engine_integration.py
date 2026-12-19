@@ -963,10 +963,11 @@ def test_app_opens_on_new_chat_when_previous_conversations_exist(qt_app, tmp_pat
 
     try:
         chat = window.chat_page()
-        assert chat._conversation_id is None
-        assert chat._entries == []
-        assert not chat._empty_wrap.isHidden()
-        assert bridge.snapshot_history() == []
+        # App now restores the most recent conversation on startup (persistence feature).
+        assert chat._conversation_id is not None
+        assert len(chat._entries) > 0
+        assert chat._empty_wrap.isHidden()
+        assert len(bridge.snapshot_history()) > 0
         # Previous conversation is still available in History.
         assert len(window.store().conversations) == 1
         assert window.store().conversations[0].title == "Previous chat"

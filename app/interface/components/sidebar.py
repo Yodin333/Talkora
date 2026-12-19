@@ -101,21 +101,25 @@ class Sidebar(QWidget):
         info_layout = QVBoxLayout(info)
         info_layout.setContentsMargins(12, 10, 12, 10)
         info_layout.setSpacing(6)
-        info_layout.addWidget(StatusPill(theme, "Local voice · Groq AI", "accent", info))
-        note = QLabel(
-            "Speech and offline translation stay on this device. AI replies use Groq.",
+        self._status_pill = StatusPill(theme, "Local voice", "accent", info)
+        info_layout.addWidget(self._status_pill)
+        self._status_note = QLabel(
+            "Speech and offline translation stay on this device.",
             info,
         )
-        note.setObjectName("Caption")
-        note.setWordWrap(True)
-        info_layout.addWidget(note)
+        self._status_note.setObjectName("Caption")
+        self._status_note.setWordWrap(True)
+        info_layout.addWidget(self._status_note)
         layout.addWidget(info)
         layout.addSpacing(4)
 
-        version = QLabel("v0.1.0 · Stage 3.5 offline translation", self)
+        version = QLabel("v0.1.0", self)
         version.setObjectName("BrandSub")
         version.setContentsMargins(4, 0, 0, 0)
         layout.addWidget(version)
+
+        # Store reference to bridge for dynamic updates
+        self._bridge = None
 
         theme.theme_changed.connect(self._on_theme_changed)
 
@@ -135,3 +139,40 @@ class Sidebar(QWidget):
         for btn in self._buttons.values():
             btn.set_active_style(btn.isChecked())
         apply_button_icon(self._new_btn, "plus", "on_accent", self._theme, 16)
+
+    def set_bridge(self, bridge) -> None:
+        """Set the engine bridge to get dynamic status updates."""
+        self._bridge = bridge
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        """Refresh the status pill and note from the bridge."""
+        if self._bridge is None:
+            return
+        try:
+            snapshot = self._bridge.engine_status_snapshot()
+        except Exception:
+            snapshot = {}
+
+        ai_label = str(snapshot.get("ai_label") or "Local voice")
+        ai_provider = str(snapshot.get("ai_provider") or "")
+        ai_model = str(snapshot.get("ai_model") or "")
+
+        # Build status text
+        if ai_provider or ai_model:
+            parts = []
+            if ai_provider:
+                parts.append(ai_provider)
+            if ai_model:
+                parts.append(ai_model)
+            status_text = " · ".join(parts)
+        else:
+            status_text = ai_label
+
+        self._status_pill.set_status_text(status_text)
+
+        # Update note
+        if snapshot.get("ai_ready"):
+            self._status_note.setText("Speech and offline translation stay on this device. AI replies use the configured provider.")
+        else:
+            self._status_note.setText("Speech and offline translation stay on this device. Configure an AI provider to enable AI replies.")

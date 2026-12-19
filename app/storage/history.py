@@ -223,6 +223,48 @@ class HistoryStore:
             cur = conn.execute("DELETE FROM messages WHERE id = ?", (message_id,))
             return cur.rowcount > 0
 
+    def update_message(
+        self,
+        message_id: int,
+        *,
+        content: Optional[str] = None,
+        role: Optional[str] = None,
+        modality: Optional[str] = None,
+        language: Optional[str] = None,
+        meta_json: Optional[str] = None,
+    ) -> bool:
+        """Update a message's fields. Only provided fields are changed. Returns True if updated."""
+        updates = []
+        params = []
+        if content is not None:
+            updates.append("content = ?")
+            params.append(content)
+        if role is not None:
+            if role not in ("user", "assistant", "system"):
+                raise ValueError(f"Invalid role: {role!r}")
+            updates.append("role = ?")
+            params.append(role)
+        if modality is not None:
+            if modality not in ("text", "voice"):
+                raise ValueError(f"Invalid modality: {modality!r}")
+            updates.append("modality = ?")
+            params.append(modality)
+        if language is not None:
+            updates.append("language = ?")
+            params.append(language)
+        if meta_json is not None:
+            updates.append("meta_json = ?")
+            params.append(meta_json)
+        if not updates:
+            return False
+        params.append(message_id)
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE messages SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            return cur.rowcount > 0
+
     # ------------------------------------------------------------------------ search
 
     def search_conversations(

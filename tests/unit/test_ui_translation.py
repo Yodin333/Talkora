@@ -269,7 +269,8 @@ def test_translation_page_navigation_and_sidebar_entry(make_stack):
         assert f"Ctrl+{index}" in sequences
 
     sidebar_text = " ".join(label.text() for label in win.sidebar().findChildren(QLabel))
-    assert "Stage 3.5" in sidebar_text
+    # Sidebar now shows dynamic AI provider status; check for meaningful content
+    assert any(keyword in sidebar_text for keyword in ("Local voice", "Unconfigured", "Groq", "OpenAI", "Custom"))
     # The sidebar with the extra navigation item still fits the minimum height.
     assert win.sidebar().minimumSizeHint().height() <= 640
 

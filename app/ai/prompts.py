@@ -6,21 +6,27 @@ from typing import Iterable, Sequence
 
 Message = dict[str, str]
 
-# Preserves the working system prompt from the original prototype
-# (Desktop\japanese-voice-ai\ai_test.py); the product name is added so the
-# model introduces itself as Personal AI instead of the base model's default
-# identity.
-DEFAULT_SYSTEM_PROMPT = """You are Personal AI, a helpful multilingual voice assistant.
+# Base system prompt without language instructions.
+# Language instructions are added by build_system_prompt_with_priority()
+# based on the priority: (1) selected Reply Language, (2) Custom Instructions, (3) Auto-detect.
+BASE_SYSTEM_PROMPT = """You are Personal AI, a helpful multilingual voice assistant.
 
 Understand the language spoken by the user.
-
-Reply naturally in Japanese by default,
-unless the user requests another language.
 
 Keep replies short and natural, usually
 1 to 3 sentences unless more detail is requested.
 
 Avoid unnecessary introductions and repetition."""
+
+# Preserves the working system prompt from the original prototype
+# (Desktop\japanese-voice-ai\ai_test.py); the product name is added so the
+# model introduces itself as Personal AI instead of the base model's default
+# identity.
+# Kept for backward compatibility with existing tests.
+DEFAULT_SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + """
+
+Reply naturally in Japanese by default,
+unless the user requests another language."""
 
 ALLOWED_ROLES = ("user", "assistant")
 
@@ -60,6 +66,38 @@ def format_system_prompt(
         "Personal memory (facts and preferences the user asked you to remember):\n"
         f"{memory_lines}"
     )
+
+
+def build_system_prompt_with_priority(
+    *,
+    base_prompt: str = BASE_SYSTEM_PROMPT,
+    custom_instructions: str = "",
+    reply_language: str = "auto",
+) -> str:
+    """Build system prompt with explicit priority order:
+
+    1. Selected Reply Language (highest) - if not 'auto' or 'custom'
+    2. Custom Instructions - controls personality/tone/behavior/preferences
+    3. Reply Language Auto = respond naturally in detected input language (lowest)
+
+    Custom Instructions must never override explicitly selected Reply Language.
+    """
+    parts = [base_prompt]
+
+    # Priority 1: Explicit Reply Language (if not auto/custom)
+    if reply_language == "en":
+        parts.append("\nAlways reply in English.")
+    elif reply_language == "ja":
+        parts.append("\n常に日本語で返答してください。")
+    elif reply_language == "ne":
+        parts.append("\nसधै नेपालीमा उत्तर दिनुहोस्।")
+    # reply_language == "auto" or "custom": no language instruction added here
+
+    # Priority 2: Custom Instructions (controls personality/tone/behavior/preferences)
+    if custom_instructions and custom_instructions.strip():
+        parts.append(f"\nAdditional instructions: {custom_instructions.strip()}")
+
+    return "".join(parts)
 
 
 def build_messages(

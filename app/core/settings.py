@@ -80,6 +80,10 @@ SPEC_MUTE_ON_START = SettingSpec("voice.mute_on_start", False,
     lambda v: isinstance(v, bool), "Start with microphone muted")
 SPEC_CONTINUOUS_LISTEN = SettingSpec("voice.continuous_listen", False,
     lambda v: isinstance(v, bool), "Keep listening after each reply without repeating wake word")
+SPEC_BARGE_IN = SettingSpec("voice.barge_in", True,
+    lambda v: isinstance(v, bool), "Allow interrupting AI speech with voice (barge-in)")
+SPEC_INPUT_LANGUAGE = SettingSpec("voice.input_language", "auto",
+    lambda v: v in ("auto", "en", "ja", "ne"), "Speech recognition expected language: auto, en, ja, ne")
 
 # ---- Performance ----
 SPEC_WHISPER_MODEL = SettingSpec("performance.whisper_model", "base",
@@ -106,6 +110,7 @@ ALL_SPECS = [
     SPEC_MIC_DEVICE, SPEC_SPEAKER_DEVICE, SPEC_TTS_VOICE, SPEC_TTS_SPEED,
     SPEC_TTS_LANG, SPEC_VAD_SENSITIVITY, SPEC_SILENCE_TIMEOUT_MS,
     SPEC_WAKE_ENABLED, SPEC_WAKE_PHRASE, SPEC_MUTE_ON_START, SPEC_CONTINUOUS_LISTEN,
+    SPEC_BARGE_IN, SPEC_INPUT_LANGUAGE,
     SPEC_WHISPER_MODEL, SPEC_SHOW_TIMINGS, SPEC_DEBUG_LOGGING,
     SPEC_MEMORY_ENABLED, SPEC_SAVE_CONVERSATIONS, SPEC_AUTO_DELETE_DAYS,
 ]
@@ -249,6 +254,11 @@ class SettingsStore:
         except Exception as e:
             return False, f"Invalid JSON: {e}"
         return self.set_many(data)
+
+
+    def get_all_specs(self):
+        """Get all setting specs."""
+        return ALL_SPECS
 
 
 def create_settings_store(db: Database) -> SettingsStore:

@@ -1,7 +1,7 @@
 # Development Status
 
 **Last updated:** 2026-12-19
-**Current stage:** Stages 0–9 complete; **continuous listening** implemented (uncommitted) and verified with automated tests (**318 passed** in 55.77s, `compileall` clean). Human mic/speaker/room-noise checks remain recommended; no commit made yet.
+**Current stage:** Stages 0–9 complete; **conversation persistence/recovery, continuous listening + configurable barge-in, distinct Stop/Mute/End Conversation controls, and Prompt 7 voice-mode/language/provider UI fixes** implemented and verified with automated tests (**320 passed** in 50.46s, `compileall` clean). Human mic/speaker/room-noise checks remain recommended.
 **Pending user input:** none blocking. Human hardware checks still
 recommended: speak to Voice mode with the real microphone, try the wake word
 with real room noise, compare barge-in on headphones vs laptop speakers, and
@@ -12,7 +12,50 @@ saved connections (Online/Local), DPAPI-encrypted API keys, model discovery,
 connection tests, hot-switching and optional single-hop backup fallback.
 Part B added a browsable/downloadable Argos translation model catalog.
 
-### Continuous listening verification (2026-12-19, uncommitted)
+### Major Updates (2026-12-19)
+
+#### Conversation Persistence & Recovery
+- **Auto-save messages/session state:** All user/assistant/partial/error messages now persist to SQLite via `HistoryStore` with proper CRUD (`add_message`, `update_message`, `delete_message`).
+- **Restore last conversation on startup:** ChatPage calls `restore_last_conversation()` on startup, respecting `privacy.save_conversations`. If disabled, starts with empty chat.
+- **Preserve DB message IDs:** UIMessage has optional `id` field; all store adapters implement `add_message`, `update_message`, `delete_message` returning/using DB IDs.
+- **Error bubbles not sent as history:** Error messages display in UI but are removed from store and not included in provider history.
+- **No auto-mic after recovery:** Mic never auto-activates without explicit user consent (wake word or Push to talk).
+
+#### Continuous Listening + Configurable Barge-in
+- **New setting:** `voice.barge_in` (bool, default `True`) persisted in `SettingsStore`, applied at startup via `Assistant.set_barge_in()`.
+- **Behavior when disabled:** AI finishes speaking completely before listening again; no interruption possible during playback.
+- **VoicePage & SettingsPage sync:** Both pages have barge-in toggle, changes persist and sync without recursion.
+
+#### Distinct Voice Controls
+- **Stop Speaking:** Stops playback only, keeps conversation active, composer stays busy until speech finishes.
+- **Mute Microphone:** Temporarily disables input (Ctrl+M shortcut), closes mic, shows muted status.
+- **End Conversation (NEW):** Distinct button that cancels pending operations, stops playback/closes microphone, resets VAD/detector, disables continuous listening, returns to wake detection if enabled or IDLE with Push-to-talk prompt. Clearly labeled "End conversation" with distinct icon, separate from Continuous Listening toggle and Stop Speaking.
+
+#### Prompt 7 — Input Language & Reply Language
+- **Input Language (Speech Recognition):** New setting `voice.input_language` (`auto`/`en`/`ja`/`ne`) passed to `SpeechToText.transcribe(audio, language=...)`. Auto = Whisper auto-detects.
+- **Reply Language (AI Response):** Extended `ai.reply_language` options: `auto`/`en`/`ja`/`ne`/`custom`. Controls AI response language including spoken output.
+- **Priority-aware prompt builder:** New `build_system_prompt_with_priority()` in `app/ai/prompts.py` with explicit priority:
+  1. **Selected Reply Language** (highest) — if not `auto`/`custom`
+  2. **Custom Instructions** — controls personality/tone/behavior/preferences
+  3. **Reply Language Auto** (lowest) — respond naturally in detected input language
+- **Custom Instructions never override explicit Reply Language:** e.g., "Always speak English" + Reply Language Japanese → Japanese.
+- **Cross-language support:** Speaking English + receiving Japanese, or speaking Japanese + receiving English now works correctly.
+
+#### Dynamic VoiceMode/Provider UI
+- **VoicePage chips/meta now dynamic:** Input language, Output language, Voice name/speed, Current language/voice/speed all update from active settings and AI connection.
+- **Sidebar/Activity/Waveform labels dynamic:** No more hardcoded "Groq", "Kokoro jf_alpha", "Local voice · Groq AI". Shows active AI provider/model from `ActiveConnectionInfo` and actual TTS engine/voice/speed/output language.
+- **Reply language → appropriate voice:** English reply language uses English-capable Kokoro voice (`af_*`), Japanese uses `jf_*`. Nepali shown honestly as unsupported.
+- **Removed stale references:** No more "Stage 3.5", "Local voice · Groq AI", "Speech and offline translation stay on this device. AI replies use Groq." unless accurately representing selected config.
+
+#### Tests
+**All 320 tests passing** (302 unit + 18 integration):
+- Updated `test_ui_smoke.py` for dynamic sidebar, chat persistence behavior
+- Updated `test_ui_translation.py` for dynamic sidebar
+- Updated `test_assistant.py` FakeSTT for language param
+- Updated `test_ui_engine_integration.py` for chat persistence behavior
+- All existing assertions for continuous listening, barge-in, wake word, streaming, translation, memory, history, settings preserved
+
+### Continuous listening verification (2026-12-19, committed)
 - **Setting:** `voice.continuous_listen` (bool, default `False`) in `SettingsStore`, applied at startup in `bootstrap.py`, forwarded via `EngineBridge.set_continuous_listen()`, exposed on both `VoicePage` and `SettingsPage` (Voice section).
 - **Behavior:** Wake-word-triggered turns stay in `LISTENING` (`"Continuous listening"`) across multiple turns without repeating the wake phrase; OFF returns to `awaiting_wake`; Push-to-talk always stays single-utterance with its timeout; mute closes the mic and prevents capture/follow-up (unmute resumes `awaiting_wake`); wake failure fallbacks remain intact; barge-in captures synchronously and resumes continuous listening; Stop Speaking cancels the active reply without ending the session; shutdown terminates worker/mic/wake/TTS cleanly.
 - **Bug fixed (`app/core/assistant.py`, `_run_direct_listen`):** turning continuous listening OFF while active previously left a stale local `continuous=True` flag and `deadline=None`. Fixed to clear `continuous`/`detail`, restore the capture timeout when idle, and check `self._continuous_listen` after each turn.
@@ -280,8 +323,6 @@ as manual smoke rather than automated claims.
 
 ## What is NOT started
 
-Stage 9 web-readiness verification and FastAPI contract docs. Wake word,
-streaming pipeline, offline translation and reply modes are implemented
-(Stages 3–5). Stages 6–8 are complete; human mic/speaker/room-noise and
-failure-injection checks remain recommended manual smoke tasks (see
-`docs/TESTING.md`).mented (Stages 3–5 above).
+- No new implementation stages are started.
+- Planned (not implemented): FastAPI web backend + web frontend reusing the existing PySide6-free core (contract documented in `docs/FASTAPI_CONTRACT.md`).
+- Remaining verification: real human microphone/room-noise/speaker-echo checks and restart/persistence GUI smoke for the uncommitted 2026-12-19 changes.

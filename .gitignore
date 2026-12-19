@@ -17,6 +17,7 @@ __pycache__/
 .eggs/
 
 # Build / coverage
+build_tmp_testdb/
 build/
 dist/
 .coverage

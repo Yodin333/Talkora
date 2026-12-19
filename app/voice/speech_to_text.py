@@ -67,7 +67,7 @@ class SpeechToText:
                     "Faster-Whisper model is available, then try again."
                 ) from exc
 
-    def transcribe(self, audio: np.ndarray) -> TranscriptionResult:
+    def transcribe(self, audio: np.ndarray, language: str | None = None) -> TranscriptionResult:
         samples = np.ascontiguousarray(audio, dtype=np.float32).reshape(-1)
         if samples.size == 0:
             return TranscriptionResult(text="", language="", audio_duration_s=0.0, elapsed_s=0.0)
@@ -75,13 +75,15 @@ class SpeechToText:
         self.ensure_loaded()
         started = time.perf_counter()
         try:
-            segments, info = self._model.transcribe(
-                samples,
-                beam_size=self._beam_size,
-                best_of=1,
-                vad_filter=False,
-                condition_on_previous_text=False,
-            )
+            transcribe_kwargs = {
+                "beam_size": self._beam_size,
+                "best_of": 1,
+                "vad_filter": False,
+                "condition_on_previous_text": False,
+            }
+            if language and language != "auto":
+                transcribe_kwargs["language"] = language
+            segments, info = self._model.transcribe(samples, **transcribe_kwargs)
             text = " ".join(segment.text.strip() for segment in segments).strip()
         except Exception as exc:
             raise SpeechToTextError("Speech recognition failed. Please try again.") from exc

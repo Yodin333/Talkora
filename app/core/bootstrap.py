@@ -25,6 +25,7 @@ from .config import configure_cpu_environment
 # Must happen before torch/Whisper/kokoro-related modules are imported.
 configure_cpu_environment()
 
+from app.ai.prompts import BASE_SYSTEM_PROMPT, build_system_prompt_with_priority
 from app.ai.service import ActiveConnectionManager, UnifiedAIService
 from app.core.ai_connections import AIConnectionService
 from app.core.settings import create_settings_store
@@ -101,6 +102,8 @@ def create_assistant(
     voice = settings_store.get("voice.tts_voice")
     speed = settings_store.get("voice.tts_speed")
     tts_lang = settings_store.get("voice.tts_lang")
+    barge_in = settings_store.get("voice.barge_in")
+    input_language = settings_store.get("voice.input_language")
 
     # Default history provider reads from the most recent conversation
     def default_history_provider() -> Sequence[dict]:
@@ -111,12 +114,14 @@ def create_assistant(
 
     effective_history_provider = history_provider or default_history_provider
 
-    # Build system prompt with custom instructions
-    from .assistant import DEFAULT_SYSTEM_PROMPT
-
+    # Build system prompt with priority-aware builder
     custom_instructions = settings_store.get("ai.custom_instructions")
     reply_language = settings_store.get("ai.reply_language")
-    system_prompt = _build_system_prompt(DEFAULT_SYSTEM_PROMPT, custom_instructions, reply_language)
+    system_prompt = build_system_prompt_with_priority(
+        base_prompt=BASE_SYSTEM_PROMPT,
+        custom_instructions=custom_instructions,
+        reply_language=reply_language,
+    )
 
     assistant = Assistant(
         audio=audio,
@@ -135,6 +140,9 @@ def create_assistant(
         speed=speed,
         tts_lang=tts_lang,
     )
+    # Apply barge-in and input language settings after construction
+    assistant.set_barge_in(barge_in)
+    assistant.set_input_language(input_language)
     translation = TranslationManager(
         translator=ArgosTranslator(paths.translation_dir),
         audio=audio,
@@ -158,22 +166,3 @@ def create_assistant(
 def _apply_settings_to_engine(paths, settings_store) -> None:
     """Apply settings that affect engine initialization (theme handled by UI)."""
     pass
-
-
-def _build_system_prompt(base_prompt: str, custom_instructions: str, reply_language: str) -> str:
-    """Build the final system prompt with custom instructions and reply language."""
-    parts = [base_prompt]
-
-    if reply_language == "en":
-        parts.append("\nAlways reply in English.")
-    elif reply_language == "ja":
-        parts.append("\n常に日本語で返答してください。")
-    elif reply_language == "ne":
-        parts.append("\nसधै नेपालीमा उत्तर दिनुहोस्।")
-    elif reply_language == "custom":
-        pass
-
-    if custom_instructions and custom_instructions.strip():
-        parts.append(f"\nAdditional instructions: {custom_instructions.strip()}")
-
-    return "".join(parts)

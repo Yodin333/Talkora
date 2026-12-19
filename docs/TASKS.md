@@ -1,7 +1,7 @@
 # Tasks
 
 Legend: `[x]` done & verified · `[ ]` not started · `[~]` in progress.
-Current focus: Stage 7 — Settings & personalization **in progress**.
+Current focus: **documentation refresh / human smoke / commit review** (Stages 0–9 implemented; 320 tests passing; 2026-12-19 persistence/continuous-listening/voice-control fixes are in the working tree).
 Update after every meaningful work session.
 
 ## Stage 0 — Inspection and planning ✅
@@ -125,17 +125,17 @@ Implementation:
 - [x] Wire history/memory pages to real storage
 - [x] Tests for storage, search, cascade deletes, ordering
 
-## Stage 7 — Settings & personalization
+## Stage 7 — Settings & personalization ✅
 
 - [x] Persistent settings store with validation and defaults (`app/core/settings.py`)
 - [x] General (theme, startup, app language, notifications)
 - [x] AI (provider/model selection, response style, max length)
-- [x] Custom instructions + reply-language preset (Auto / English / Japanese / free-form rule) persisted and injected into the system prompt after the "You are Personal AI…" identity line (D-022)
-- [x] Voice (mic, speaker, input/output language, voice, speed, VAD sensitivity, silence timeout, wake word, mute)
+- [x] Custom instructions + reply-language preset (Auto / English / Japanese / Nepali / Custom) persisted and injected into the system prompt after the "You are Personal AI…" identity line (D-022)
+- [x] Voice (mic, speaker, input/output language, voice, speed, VAD sensitivity, silence timeout, wake word, mute, barge-in, input language)
 - [x] Performance (model settings, CPU/RAM, timing, debug logging)
 - [x] Privacy (memory toggle, storage controls, delete history, microphone/wake status)
 - [x] Voice previews and available Kokoro voice list (verified against actual model); per-request voice/lang/speed wired through `TTSManager` for replies and translation
-- [ ] Settings persist across restart; tests
+- [x] Settings persist across restart; tests passing (320 total)
 
 ## Stage 7.5 ? AI providers & translation model catalog
 
@@ -151,17 +151,26 @@ Implementation:
 - [x] Expand translation language support beyond en?ja: manual source/target selection includes installed/catalog languages; install/remove works for catalog directions; auto-detect remains honest (Unicode/script rules for en/ja only; unsupported/ambiguous scripts require manual selection); translation stays fully offline once models are installed.
 - [x] Real GUI smoke (Settings AI + Translation catalog browse/install/remove flows, no Translation page lag) and real-network provider/catalog smoke; restart smoke for new provider connections/settings persistence (user confirmed 2026-12-18).
 
-## Stage 8 — Optimization, testing, stability (complete 2026-12-18)
+## Stage 8 ? Optimization, testing, stability (complete 2026-12-18)
 
-- [x] Profile speed (time to first spoken response) and RAM: real smoke records for TTFA/first token/cold speech remain in `docs/TESTING.md`; new `scripts/profile_activity.py` measures live Activity UI update cost (0.010 ms per timing event, 13 ms/50 errors, 0.4 ms/status refresh here), RAM ~79→81 MB and CPU sampler around the run.
-- [x] CPU usage tuning: `configure_cpu_environment()` caps OMP/MKL/BLAS threads before model imports, `torch.set_num_threads(2)` + one interop thread in bootstrap, explicit env values still win; Whisper stays `base`/CPU `int8`/`beam_size=1`; page fade remains bounded at 160 ms and no animation timers run when idle.
-- [x] Robustness: microphone/device, provider/network, TTS/playback, cancellation and idempotent shutdown paths verified by existing unit/integration tests; safe errors now also surface in the Activity page with timestamps.
-- [x] Complete unit + integration test suite: `compileall -q app tests scripts` clean, full pytest **298 passed** (offscreen); manual mic/speaker/room-noise checks are documented in `docs/TESTING.md` and still require the user at the laptop.
-- [x] Full pass against §17 Development Stages: Stages 0–8 implemented, tested and documented; Stage 9 (web-readiness) remains a separate docs/verification stage.
+- [x] Profile speed (time to first spoken response) and RAM: real smoke records for TTFA/first token/cold speech remain in `docs/TESTING.md`; `scripts/profile_activity.py` measures live Activity UI update cost.
+- [x] CPU usage tuning: conservative OpenMP/MKL/BLAS thread defaults before model imports; torch capped to 2 threads + 1 interop thread; Whisper stays `base`/CPU `int8`/`beam_size=1`.
+- [x] Robustness: microphone/device, provider/network, TTS/playback, cancellation and idempotent shutdown paths verified by tests; safe errors surface in Activity page.
+- [x] Complete unit + integration test suite: `compileall -q app tests` clean, full pytest **320 passed** (offscreen, 2026-12-19 baseline). Manual mic/speaker/room-noise checks remain recommended.
 
-## Stage 9 — Future web readiness (complete 2026-12-19)
+## Stage 9 ? Future web readiness (complete 2026-12-19)
 
-- [x] Verify `app.core`/services import cleanly with PySide6 absent (all core modules are PySide6‑free; confirmed by 298 passing tests and manual import check).
-- [x] Define FastAPI API boundaries and event/stream contract in `docs/FASTAPI_CONTRACT.md` (mapping of Qt signals to HTTP/SSE endpoints, core service exposure, SQLite considerations, and web‑interface addition guidance).
-- [x] Document shared SQLite considerations for web + desktop (WAL mode, single‑file schema, thread‑safe connection pool, migration table, backup, read‑only replicas — documented in `docs/FASTAPI_CONTRACT.md` §3).
-- [x] Confirm web interface can be added without rewriting AI/voice core (core modules have no PySide6 imports; `EngineBridge` is the only UI‑specific layer; a FastAPI adapter can reuse the same `Assistant`, `TranslationManager`, `HistoryStore`, etc. — detailed in `docs/FASTAPI_CONTRACT.md` §4).
+- [x] Verify `app.core`/services import cleanly with PySide6 absent.
+- [x] Define FastAPI API boundaries and event/stream contract in `docs/FASTAPI_CONTRACT.md`.
+- [x] Document shared SQLite considerations for web + desktop.
+- [x] Confirm web interface can be added without rewriting AI/voice core.
+
+## Post-Stage 9 fixes (2026-12-19, uncommitted working tree)
+
+- [x] Conversation persistence/recovery: SQLite-backed message CRUD, DB IDs in UI messages, restore last conversation on startup (respecting privacy setting).
+- [x] Continuous listening mode with persisted setting; wake-once follow-up turns; OFF returns to wake wait after current turn.
+- [x] Configurable barge-in setting wired end-to-end (engine + Voice page + Settings).
+- [x] Distinct Stop Speaking / Mute Microphone (Ctrl+M) / End Conversation controls.
+- [x] Prompt 7 fixes: priority-aware system prompt, reply-language/input-language wiring, dynamic voice/provider/model UI labels.
+- [ ] Human smoke: real mic/speaker/room-noise/headphones barge-in and restart persistence check.
+- [ ] Review and commit approved changes (no commit/push in this pass).

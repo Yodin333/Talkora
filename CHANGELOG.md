@@ -4,15 +4,47 @@ All notable changes to Personal AI are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## 2026-12-19
+## [2026-12-19] — Major Release: Persistence, Barge-in, End Conversation, Prompt 7
+
+### Added
+- **Conversation persistence & recovery:** SQLite-backed `HistoryStore` with full message CRUD (`add_message`, `update_message`, `delete_message`, `get_message`, `get_messages`). ChatPage restores last conversation on startup (respects `privacy.save_conversations`), preserves DB message IDs, error bubbles display but not sent as history, no auto-mic activation after recovery.
+- **Configurable barge-in:** New `voice.barge_in` setting (default `True`), persisted and applied at startup. When disabled, AI finishes speech completely before listening again.
+- **Distinct voice controls:** "Stop Speaking" (playback only), "Mute Microphone" (temporary, Ctrl+M), and new "End Conversation" (cancels pending ops, stops playback/closes mic, resets VAD/detector, disables continuous listening, returns to wake detection or IDLE with PTT prompt). Clearly separated in VoicePage UI.
+- **Prompt 7 — Input/Reply Language:**
+  - New `voice.input_language` (`auto`/`en`/`ja`/`ne`) passed to `SpeechToText.transcribe()`.
+  - Extended `ai.reply_language` (`auto`/`en`/`ja`/`ne`/`custom`) controls AI response language.
+  - Priority-aware system prompt builder (`build_system_prompt_with_priority`): 1) Explicit Reply Language (highest), 2) Custom Instructions, 3) Auto-detect (lowest). Custom Instructions never override explicit Reply Language.
+  - Cross-language support: speak English → receive Japanese, or speak Japanese → receive English.
+- **Dynamic VoiceMode/Provider UI:** VoicePage chips/meta (Input/Output language, Voice name/speed, Current language/voice) update from active settings and AI connection. Sidebar/Activity/Waveform show active AI provider/model and actual TTS engine/voice/speed/lang. Reply language maps to appropriate Kokoro voice (`af_*` for English, `jf_*` for Japanese). Nepali shown honestly unsupported. Removed stale "Groq", "Kokoro jf_alpha", "Local voice · Groq AI", "Stage 3.5" hardcoded labels.
+
+### Changed
+- `HistoryStore.update_message()` added; `UIMessage.id` field added; all store adapters implement message CRUD.
+- `SpeechToText.transcribe(audio, language=None)` optional language parameter.
+- `EngineBridge` exposes `end_conversation()`, `set_barge_in()`, `set_input_language()`, `engine_status_snapshot()` includes `ai_provider`/`ai_model`/`tts_lang`, `settings_changed` signal.
+- `MainWindow` honors `general.startup_page`, calls `chat.restore_last_conversation()`, wires new controls, sidebar dynamic status from bridge.
 
 ### Fixed
-- Voice mode no longer stops the active voice session when navigating away from
-  the Voice page. In-progress TTS replies continue playing across page switches;
-  the session/mic lifecycle remains controlled by assistant state (wake/mute/PTT
-  and explicit shutdown).
+- MockStore message ID ordering bug (factory function used positional args for dataclass with `id` first).
+- VoicePage theme change crash from missing "end" icon (now uses "x" icon).
+- ChatPage persistence behavior tests updated to match new restore-on-startup behavior.
+
+### Tests
+**All 320 tests passing** (302 unit + 18 integration).
 
 ## [Unreleased]
+
+### Added / changed (2026-12-19, uncommitted)
+- Conversation persistence/recovery: chat messages persist to SQLite (with DB IDs), and ChatPage restores the last conversation on startup when `privacy.save_conversations` is enabled.
+- Continuous listening mode (`voice.continuous_listen`, default off): after a wake-word turn, the assistant can keep listening for follow-up utterances without repeating the wake phrase.
+- Configurable barge-in (`voice.barge_in`, default on): when off, the assistant finishes speaking before listening resumes.
+- Distinct voice controls: **Stop Speaking** (playback only), **Mute Microphone** (input only, Ctrl+M), **End Conversation** (stop/cancel/reset and return to wake/idle).
+- Prompt 7 fixes: priority-aware system prompt (`build_system_prompt_with_priority`), wired input-language/reply-language settings, and dynamic Voice/Settings labels for active provider/model/voice.
+- Documentation refresh: README rewritten as public-facing doc; internal docs updated for 320-test baseline and current feature set.
+
+### Verification
+- `compileall -q app tests` clean.
+- `pytest -q` (offscreen): **320 passed**.
+- Human mic/speaker/room-noise and restart-persistence smoke still recommended.
 
 ### Added / Changed - 2026-12-18 (Stage 8 — optimization, instrumentation, stability)
 

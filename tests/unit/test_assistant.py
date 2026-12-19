@@ -153,13 +153,15 @@ class FakeSTT:
         self.texts = list(texts if texts is not None else ["こんにちは"])
         self.loaded = False
         self.calls: list[np.ndarray] = []
+        self.call_languages: list[str | None] = []
         self.error: Exception | None = None
 
     def ensure_loaded(self) -> None:
         self.loaded = True
 
-    def transcribe(self, audio: np.ndarray) -> TranscriptionResult:
+    def transcribe(self, audio: np.ndarray, language: str | None = None) -> TranscriptionResult:
         self.calls.append(np.array(audio, copy=True))
+        self.call_languages.append(language)
         if self.error is not None:
             raise self.error
         text = self.texts.pop(0) if self.texts else ""

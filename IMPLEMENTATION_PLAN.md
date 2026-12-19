@@ -1,7 +1,7 @@
 # Implementation Plan — Personal AI
 
 **Last Updated:** 2026-12-18  
-**Current Test Baseline:** 298 passed (`.\venv\Scripts\python.exe -m pytest -q`, offscreen Qt)  
+**Current Test Baseline:** 320 passed (`.\venv\Scripts\python.exe -m pytest -q`, offscreen Qt)  
 **Current Focus:** Stage 9 — web-readiness/FastAPI contract docs.
 
 > Detailed task breakdowns and verification logs also reside in `docs/TASKS.md`, `docs/DEVELOPMENT_STATUS.md`, and `docs/TESTING.md`.
@@ -59,7 +59,7 @@
 - [x] Recent errors card records timestamped safe `ErrorOccurred` messages (bounded list) instead of static text.
 - [x] CPU tuning: conservative OpenMP/MKL/BLAS env defaults before torch/Whisper import, `torch.set_num_threads(2)`/`set_num_interop_threads(1)` in bootstrap, explicit env override respected; existing Whisper `int8`/`beam_size=1` and bounded 160 ms page fade retained.
 - [x] Robustness retained/verified: mic/device failures, API/provider failures, TTS/playback errors, cancellation and idempotent shutdown already covered by unit/integration tests; Activity error log makes these visible in-app.
-- [x] Profiling helper `scripts/profile_activity.py` + measurements in `docs/TESTING.md` (UI update cost, RAM, CPU); full suite **298 passed**, compileall clean. Human hardware/network checks remain documented recommendations, not automation claims.
+- [x] Profiling helper `scripts/profile_activity.py` + measurements in `docs/TESTING.md` (UI update cost, RAM, CPU); full suite **320 passed**, compileall clean. Human hardware/network checks remain documented recommendations, not automation claims.
 
 ### Completed: Stage 9 — Web-readiness/FastAPI contract docs (2026-12-19)
 - [x] Verified `app.core`/services import cleanly with PySide6 absent (all core modules PySide6‑free; verified by import test and 298 passing tests).

@@ -657,3 +657,14 @@ Scope added after Stage 4 review (2026-12-18); Stage 5 (wake word) and Stage 6
 - **Bootstrap**: `create_assistant()` creates DB, stores, attaches to Assistant; default history provider reads most recent conversation.
 - **No automatic memory extraction**: Personal memories are only added explicitly by user (Stage 6); Stage 7 may add LLM-assisted extraction with confirmation.
 - **Tests**: Existing UI smoke/integration tests pass with real stores; MockStoreAdapter preserves test behavior.
+
+
+## D-034 ? Conversation persistence/restore + explicit voice-control semantics (2026-12-19)
+**Date:** 2026-12-19 ? **Status:** Accepted (implemented, uncommitted)
+
+- Chat messages are persisted to SQLite via `HistoryStore` (add/update/delete/get/list) and restored on startup only when `privacy.save_conversations` is enabled. UI messages carry DB IDs to keep UI/storage consistent.
+- Voice controls have distinct semantics: **Stop Speaking** stops playback only; **Mute Microphone** disables input; **End Conversation** stops playback/capture/pending work and returns to wake/idle.
+- Continuous listening (`voice.continuous_listen`, default off) allows follow-up turns after wake-word activation until muted/disabled/ended. Barge-in (`voice.barge_in`, default on) is configurable and wired end-to-end.
+- System prompt assembly uses `build_system_prompt_with_priority()` so explicit reply language overrides custom instructions for language choice; custom instructions remain active for tone/behavior.
+
+**Consequence:** Behavior is more predictable and testable; persistence respects the existing privacy toggle. Real microphone/room-noise/speaker-echo verification remains a manual check.

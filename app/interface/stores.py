@@ -25,9 +25,10 @@ class UIConversation:
 @dataclass
 class UIMessage:
     """Message data for UI pages."""
-    role: str
-    content: str
-    timestamp: datetime
+    id: str | None = None
+    role: str = ""
+    content: str = ""
+    timestamp: datetime | None = None
 
 
 @dataclass
@@ -57,6 +58,10 @@ class StoreInterface(Protocol):
     def rename_conversation(self, conversation_id: str, title: str) -> bool: ...
     def delete_conversation(self, conversation_id: str) -> bool: ...
     def clear_conversations(self) -> None: ...
+
+    def add_message(self, conversation_id: str, message: UIMessage) -> Optional[UIMessage]: ...
+    def update_message(self, conversation_id: str, message: UIMessage) -> bool: ...
+    def delete_message(self, conversation_id: str, message_id: str) -> bool: ...
 
     def add_memory(self, content: str) -> UIMemory: ...
     def update_memory(self, memory_id: str, content: str) -> bool: ...
@@ -160,6 +165,49 @@ class MockStoreAdapter(QObject):
     def set_memory_enabled(self, enabled: bool) -> None:
         self._store.set_memory_enabled(enabled)
 
+    def add_message(self, conversation_id: str, message: UIMessage) -> Optional[UIMessage]:
+        c = self._store.get_conversation(conversation_id)
+        if c is None:
+            return None
+        # MockMessage needs an ID - use a simple counter or UUID
+        import uuid
+        msg_id = str(uuid.uuid4())[:8]
+        mock_msg = MockMessage(
+            id=msg_id,
+            role=message.role,
+            content=message.content,
+            timestamp=message.timestamp or datetime.now()
+        )
+        c.messages.append(mock_msg)
+        self._store.notify_conversations_changed()
+        return UIMessage(id=msg_id, role=message.role, content=message.content, timestamp=message.timestamp)
+
+    def update_message(self, conversation_id: str, message: UIMessage) -> bool:
+        if not message.id:
+            return False
+        c = self._store.get_conversation(conversation_id)
+        if c is None:
+            return False
+        for m in c.messages:
+            if getattr(m, 'id', None) == message.id:
+                m.role = message.role
+                m.content = message.content
+                m.timestamp = message.timestamp or m.timestamp
+                self._store.notify_conversations_changed()
+                return True
+        return False
+
+    def delete_message(self, conversation_id: str, message_id: str) -> bool:
+        c = self._store.get_conversation(conversation_id)
+        if c is None:
+            return False
+        for i, m in enumerate(c.messages):
+            if getattr(m, 'id', None) == message_id:
+                c.messages.pop(i)
+                self._store.notify_conversations_changed()
+                return True
+        return False
+
 
 # ---------------------------------------------------------------------------
 # Adapter for real HistoryStore/MemoryStore (production)
@@ -260,6 +308,51 @@ class RealHistoryStoreAdapter(QObject):
     def clear_conversations(self) -> None:
         self._store.clear_all_conversations(hard=False)
         self.conversations_changed.emit()
+
+    def add_message(self, conversation_id: str, message: UIMessage) -> Optional[UIMessage]:
+        try:
+            cid = int(conversation_id)
+        except ValueError:
+            return None
+        modality = getattr(message, 'modality', 'text') or 'text'
+        lang = getattr(message, 'language', None)
+        meta = getattr(message, 'meta_json', None)
+        db_msg = self._store.add_message(cid, message.role, message.content, modality, lang, meta)
+        if db_msg is None:
+            return None
+        self.conversations_changed.emit()
+        return UIMessage(
+            id=str(db_msg.id),
+            role=db_msg.role,
+            content=db_msg.content,
+            timestamp=datetime.fromisoformat(db_msg.created_at.replace('Z', '+00:00')),
+        )
+
+    def update_message(self, conversation_id: str, message: UIMessage) -> bool:
+        if not message.id:
+            return False
+        try:
+            mid = int(message.id)
+        except ValueError:
+            return False
+        modality = getattr(message, 'modality', None)
+        lang = getattr(message, 'language', None)
+        meta = getattr(message, 'meta_json', None)
+        ok = self._store.update_message(mid, content=message.content, role=message.role,
+                                        modality=modality, language=lang, meta_json=meta)
+        if ok:
+            self.conversations_changed.emit()
+        return ok
+
+    def delete_message(self, conversation_id: str, message_id: str) -> bool:
+        try:
+            mid = int(message_id)
+        except ValueError:
+            return False
+        ok = self._store.delete_message(mid)
+        if ok:
+            self.conversations_changed.emit()
+        return ok
 
 
 class RealMemoryStoreAdapter(QObject):
@@ -373,6 +466,15 @@ class CombinedStoreAdapter(QObject):
     def clear_conversations(self) -> None:
         if self._history:
             self._history.clear_conversations()
+
+    def add_message(self, conversation_id: str, message: UIMessage) -> Optional[UIMessage]:
+        return self._history.add_message(conversation_id, message) if self._history else None
+
+    def update_message(self, conversation_id: str, message: UIMessage) -> bool:
+        return self._history.update_message(conversation_id, message) if self._history else False
+
+    def delete_message(self, conversation_id: str, message_id: str) -> bool:
+        return self._history.delete_message(conversation_id, message_id) if self._history else False
 
     def add_memory(self, content: str) -> UIMemory:
         if not self._memory:

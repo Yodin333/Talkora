@@ -71,6 +71,14 @@ class StatusPill(QFrame):
         repolish(self)
         self._apply_theme()
 
+    def set_status_text(self, text: str) -> None:
+        """Update only the text, keeping the current tone."""
+        self._text = text
+        self._label.setText(text)
+        self._label.setVisible(bool(text))
+        self._dot.setVisible(bool(text))
+        repolish(self)
+
     def _apply_theme(self) -> None:
         palette = self._theme.palette
         attr = _TONE_COLOR_ATTR.get(self._tone, "text_muted")

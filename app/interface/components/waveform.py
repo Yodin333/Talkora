@@ -69,7 +69,7 @@ VOICE_STATES: dict[str, dict] = {
     "thinking": {
         "label": "Thinking",
         "title": "Thinking…",
-        "description": "Groq is generating a reply. When it's ready, Kokoro turns it into speech.",
+        "description": "The AI is generating a reply. When it's ready, the TTS engine turns it into speech.",
         "tone": "accent",
         "color": "accent",
         "animated": True,
@@ -79,7 +79,7 @@ VOICE_STATES: dict[str, dict] = {
     "generating_speech": {
         "label": "Generating speech",
         "title": "Preparing voice…",
-        "description": "Kokoro is converting the reply into speech before playback starts.",
+        "description": "The TTS engine is converting the reply into speech before playback starts.",
         "tone": "accent",
         "color": "generating",
         "animated": True,
@@ -119,7 +119,7 @@ VOICE_STATES: dict[str, dict] = {
     "offline": {
         "label": "Offline",
         "title": "You're offline",
-        "description": "Groq responses need an internet connection. Speech recognition and voice activity detection keep working locally.",
+        "description": "AI responses need an internet connection. Speech recognition and voice activity detection keep working locally.",
         "tone": "neutral",
         "color": "text_muted",
         "animated": False,

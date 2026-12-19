@@ -277,6 +277,8 @@ class ActivityPage(QWidget):
                 snapshot = {}
 
         ai_label = str(snapshot.get("ai_label") or "Unconfigured")
+        ai_provider = str(snapshot.get("ai_provider") or "")
+        ai_model = str(snapshot.get("ai_model") or "")
         ai_ready = bool(snapshot.get("ai_ready", False))
         stt_model = str(snapshot.get("stt_model") or "base")
         voice = str(snapshot.get("tts_voice") or "—")
@@ -287,9 +289,19 @@ class ActivityPage(QWidget):
         wake_on = bool(snapshot.get("wake_enabled", False))
         installed = int(snapshot.get("translation_installed", 0) or 0)
 
+        # Build AI detail with provider/model
+        ai_detail = ai_label
+        if ai_provider or ai_model:
+            parts = []
+            if ai_provider:
+                parts.append(ai_provider)
+            if ai_model:
+                parts.append(ai_model)
+            ai_detail = " · ".join(parts)
+
         statuses: dict[str, tuple[str, str, str]] = {
             "ai": (
-                ai_label,
+                ai_detail,
                 "Ready" if ai_ready else "Not configured",
                 "success" if ai_ready else "warning",
             ),

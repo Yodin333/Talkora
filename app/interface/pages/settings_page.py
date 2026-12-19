@@ -86,6 +86,8 @@ class SettingsPage(QWidget):
     wake_enabled_changed = Signal(bool)
     wake_phrase_changed = Signal(str)
     continuous_listen_changed = Signal(bool)
+    barge_in_changed = Signal(bool)
+    input_language_changed = Signal(str)
     settings_changed = Signal(str, object)
     timings_visibility_changed = Signal(bool)
 
@@ -477,6 +479,32 @@ class SettingsPage(QWidget):
         card_layout.addWidget(
             self._row(card, "Mute on start", "Start Voice mode with microphone muted.", self._mute_on_start)
         )
+
+        self._barge_in = self._toggle(self._settings.get("voice.barge_in", True))
+        self._barge_in.setAccessibleName("Barge-in (interrupt AI speech)")
+        self._barge_in.toggled.connect(self._on_barge_in_changed)
+        card_layout.addWidget(
+            self._row(
+                card,
+                "Barge-in",
+                "Allow interrupting the AI while it's speaking. When off, the AI finishes its speech before listening again.",
+                self._barge_in,
+            )
+        )
+
+        self._input_lang_combo = self._combo(
+            ["Auto-detect", "English", "Japanese", "Nepali"],
+            ["auto", "en", "ja", "ne"]
+        )
+        input_lang = self._settings.get("voice.input_language", "auto")
+        idx = self._input_lang_combo.findData(input_lang)
+        if idx >= 0:
+            self._input_lang_combo.setCurrentIndex(idx)
+        self._input_lang_combo.currentIndexChanged.connect(self._on_input_language_changed)
+        card_layout.addWidget(
+            self._row(card, "Input language", "Expected speech recognition language. Auto-detects if set to Auto.", self._input_lang_combo)
+        )
+
         layout.addWidget(card)
 
         layout.addStretch(1)
@@ -499,7 +527,7 @@ class SettingsPage(QWidget):
         from ..components.status_pill import StatusPill
         self._ram_pill = StatusPill(self._theme, "—", "neutral", card)
         card_layout.addWidget(
-            self._row(card, "Memory usage", "RAM for the app and loaded models is sampled per response from Stage 4.", self._ram_pill)
+            self._row(card, "Memory usage", "Shows current RAM usage for the app and loaded models.", self._ram_pill)
         )
         layout.addWidget(card)
 
@@ -1182,6 +1210,23 @@ class SettingsPage(QWidget):
     def _on_mute_on_start_changed(self, checked: bool) -> None:
         self._save_setting("voice.mute_on_start", bool(checked))
 
+    def _on_barge_in_changed(self, checked: bool) -> None:
+        enabled = bool(checked)
+        if self._settings.get("voice.barge_in") != enabled:
+            self._save_setting("voice.barge_in", enabled)
+        self.barge_in_changed.emit(enabled)
+        if self._bridge:
+            self._bridge.set_barge_in(enabled)
+
+    def _on_input_language_changed(self, index: int) -> None:
+        lang = self._input_lang_combo.itemData(index)
+        if lang:
+            if self._settings.get("voice.input_language") != lang:
+                self._save_setting("voice.input_language", str(lang))
+            self.input_language_changed.emit(str(lang))
+            if self._bridge:
+                self._bridge.set_input_language(str(lang))
+
     def _on_whisper_changed(self, index: int) -> None:
         model = self._whisper_combo.itemData(index)
         if model:
@@ -1245,23 +1290,15 @@ class SettingsPage(QWidget):
         self.settings_changed.emit(str(key), value)
 
     def _rebuild_system_prompt(self) -> None:
-        """Rebuild system prompt from custom instructions and reply language."""
-        from app.core.assistant import DEFAULT_SYSTEM_PROMPT
+        """Rebuild system prompt from custom instructions and reply language using priority-aware builder."""
+        from app.ai.prompts import BASE_SYSTEM_PROMPT, build_system_prompt_with_priority
         custom = self._settings.get("ai.custom_instructions", "")
         reply_lang = self._settings.get("ai.reply_language", "auto")
         
-        parts = [DEFAULT_SYSTEM_PROMPT]
-        
-        if reply_lang == "en":
-            parts.append("\nAlways reply in English.")
-        elif reply_lang == "ja":
-            parts.append("\n常に日本語で返答してください。")
-        elif reply_lang == "ne":
-            parts.append("\nसधै नेपालीमा उत्तर दिनुहोस्।")
-        
-        if custom and custom.strip():
-            parts.append(f"\nAdditional instructions: {custom.strip()}")
-        
-        new_prompt = "".join(parts)
+        new_prompt = build_system_prompt_with_priority(
+            base_prompt=BASE_SYSTEM_PROMPT,
+            custom_instructions=custom,
+            reply_language=reply_lang,
+        )
         if self._bridge:
             self._bridge.set_system_prompt(new_prompt)

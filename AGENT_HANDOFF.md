@@ -1,14 +1,28 @@
-# Agent Handoff ? Personal AI
+# Agent Handoff — Personal AI
 
 **Last Updated:** 2026-12-19  
-**Git Branch:** `main` (uncommitted working tree: continuous listening + tests/docs awaiting review)
-**Test Status:** 318 passed (`.\venv\Scripts\python.exe -m pytest -q`, `$env:QT_QPA_PLATFORM='offscreen'`)
+**Git Branch:** `main` (uncommitted working tree: conversation persistence/controls + voice/language UI fixes + docs refresh; awaiting review)
+**Test Status:** 320 passed (`.\venv\Scripts\python.exe -m pytest -q`, `$env:QT_QPA_PLATFORM='offscreen'`)
 
 ---
 
 ## 1. Current State
 
-Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Part B (translation model catalog / broader translation support)** are committed and verified. **Stage 8 (optimization/instrumentation/stability)** is implemented and verified by 298 tests; human microphone/speaker checks remain documented recommendations. **Stage 9 (web-readiness/FastAPI contract docs) is complete** — `docs/FASTAPI_CONTRACT.md` defines API boundaries, event/stream contract, SQLite considerations, and confirms the web interface can reuse the PySide6‑free core without rewriting AI/voice logic.
+Stages 0–9 are implemented. Stage 7.5 (provider management + translation model catalog), Stage 8 (optimization/instrumentation/stability), and Stage 9 (web-readiness/FastAPI contract docs) are complete. Human microphone/speaker/room-noise checks remain recommended.
+
+### What is implemented (current working tree, uncommitted)
+- **Conversation persistence/recovery:** `ChatPage` restores the last conversation on startup when `privacy.save_conversations` is enabled; messages are persisted to SQLite through `HistoryStore` (add/update/delete/get/list). `UIMessage` preserves DB IDs so UI and storage stay in sync. Error/partial assistant messages are also persisted appropriately.
+- **Continuous listening + barge-in control:** `voice.continuous_listen` and `voice.barge_in` are persisted settings (default `False`/`True`). Voice page and Settings toggles stay in sync; turning continuous listening off stops follow-up capture after the current turn. Barge-in can be disabled so the assistant finishes speaking before listening resumes.
+- **Distinct voice controls:** `Stop Speaking` stops playback only; `Mute Microphone` (Ctrl+M) disables input; `End Conversation` stops playback/capture/pending work and returns to wake/idle. Voice session is not stopped just by switching pages.
+- **Prompt/language/provider UI fixes (Prompt 7):** system prompt is rebuilt from current settings (`build_system_prompt_with_priority`), reply-language/custom instructions are applied correctly, voice input language selector is wired, and voice/provider/model/voice metadata shown in the UI reflects active runtime/settings.
+- **Provider/translation/platform baseline (committed earlier):** provider-agnostic AI connections (Online/Local) with DPAPI-encrypted secrets, OpenAI-compatible/Gemini/Cohere/Cloudflare/Ollama adapters, connection tests/model discovery, optional single-hop fallback, offline Argos translation + model catalog, PySide6 UI, local STT/TTS/wake/VAD, activity timings, and FastAPI contract docs.
+
+### Important behavior notes
+- Saved API keys are encrypted with Windows DPAPI (CurrentUser) and never shown after save; tests assert no plaintext key in DB.
+- Legacy `.env` `GROQ_API_KEY` / old Groq/custom settings migration remains supported when appropriate; Groq is not hard-required as default.
+- Backup fallback is opt-in and single-hop; it never silently replaces the active connection.
+- Provider/model discovery and connection tests run in background via bridge worker and do not mutate the active runtime connection.
+- `app/interface/main_window.py` and `app/interface/bridge.py` still contain none of the forbidden strings (`sounddevice`, `faster_whisper`, `groq`, `kokoro`, `sqlite3`).
 
 ### What is implemented
 - **Provider core:** `ChatProvider` extended with capabilities/model discovery/test/close (`app/ai/providers/base.py`); shared HTTP/SSE/error-redaction helpers (`http_utils.py`); provider catalog split into Online/Local (`catalog.py`); OpenAI-compatible `httpx` adapter with SSE streaming + `/models` + test (`openai_compatible_provider.py`); Ollama adapter (`ollama_provider.py`); Google Gemini native adapter (`gemini_provider.py`); Cohere v2 adapter (`cohere_provider.py`); Cloudflare Workers AI adapter (`cloudflare_provider.py`); factory (`factory.py`).
@@ -29,38 +43,23 @@ Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Pa
 
 - Fixed voice navigation: leaving Voice page no longer stops the session, so in-progress TTS continues across page switches (`app/interface/main_window.py`).
 - Wake-word custom add/edit/delete experiment was reverted per user request; wake phrase behavior restored to built-in catalog only.
-- **Continuous listening (uncommitted, verified by automated tests):**
-  - Preserved existing 7-file implementation (`assistant.py`, `bootstrap.py`, `settings.py`, `bridge.py`, `main_window.py`, `settings_page.py`, `voice_page.py`). Setting `voice.continuous_listen` defaults to `False` (bool, persisted in SQLite when saved from Settings).
-  - **Bug fixed in `app/core/assistant.py` (`_run_direct_listen`):** turning `continuous_listen` OFF while continuous listening was active previously kept looping because the loop checked a stale local `continuous` snapshot and kept `deadline=None`. Now `_run_direct_listen` clears `continuous`/`detail`, restores the capture timeout when idle, and re-checks `self._continuous_listen` after each turn so disabling stops follow-up listening after the current turn completes.
-  - **Behavior verified (fakes, no physical mic/speaker):** wake-word-triggered continuous multi-turn listening without repeating wake phrase; OFF returns to `awaiting_wake` (requiring wake phrase again); wake failure/load fallback intact; mute closes mic and blocks capture/follow-up (unmute resumes `awaiting_wake`); Push-to-talk always remains single-utterance with its timeout; barge-in captures interrupting utterance and resumes continuous listening; Stop Speaking cancels the active reply without ending the session; no parallel capture starts while a turn is processing; repeated ON/OFF toggles spawn no duplicate loops; shutdown cleans up worker/mic/wake/TTS.
-  - **Added 20 tests total:** `tests/unit/test_assistant_continuous_listen.py` (17), `tests/unit/test_ui_smoke.py` (+1), `tests/integration/test_ui_engine_integration.py` (+2, including persistence/restart/no-duplicate regression test).
-  - **Persistence & signal cleanup (2026-12-19 follow-up):** toggling Continuous listening from either `VoicePage` or `SettingsPage` now persists `voice.continuous_listen` exactly once (via `SettingsPage.set_continuous_listen(..., save=True)` from `MainWindow._on_voice_continuous_listen_changed`), syncs both pages silently without recursion, sends exactly one `EngineBridge.set_continuous_listen()` call, and restores on restart. Removed duplicate `settings.continuous_listen_changed -> _bridge.set_continuous_listen` connection and unused `MainWindow._on_settings_continuous_listen_changed`. Fixed `voice_page.py` chip separator from `" ? continuous"` to `" · continuous"`.
-  - **Manual hardware checks still required:** real microphone wake-once multi-turn continuous listening, room noise/false triggers, headphones vs open speakers echo/barge-in, Stop Speaking, Mute/Unmute, and ON/OFF toggling mid-session.
-  - **Tests:** `318 passed` in 55.77s (`compileall -q app tests` clean; previous baseline 317 passed). No commit made — awaiting user approval.
+- **Continuous listening (verified by automated tests):** `voice.continuous_listen` defaults to `False` and persists in SQLite. Wake-word-triggered continuous multi-turn listening works without repeating the wake phrase; turning OFF returns to wake-wait after the current turn; mute/unmute, push-to-talk single-utterance behavior, barge-in capture, Stop Speaking, repeated toggles, and shutdown cleanup are covered by tests. Manual real-mic/room-noise/headphones checks remain recommended.
+- **Conversation persistence/recovery:** chat history is persisted to SQLite (`HistoryStore`), UI messages keep DB IDs, and ChatPage restores the last conversation on startup when `privacy.save_conversations` is enabled.
+- **Voice controls:** distinct Stop Speaking / Mute Microphone (Ctrl+M) / End Conversation controls are wired through bridge/assistant; End Conversation stops playback/capture/pending work and returns to wake/idle.
+- **Prompt 7 fixes:** `build_system_prompt_with_priority` applies custom instructions + reply language priority correctly; Voice page/Settings input-language, barge-in, and provider/model/voice metadata are wired to real engine state/settings.
+- **Tests/docs:** 320 passed (`.\venv\Scripts\python.exe -m pytest -q`, `$env:QT_QPA_PLATFORM='offscreen'`); `compileall` clean. No commit made — awaiting user approval.
 
 ## 2. Remaining Work
 
-### Immediate (before/with commit)
-- [x] Review `git diff` for accidental noise; no `.env` or prototype folders touched.
-- [x] Real GUI smoke (launch app, open Settings → AI, add/test/activate/delete a connection and Translation catalog flows; no page lag) — user confirmed 2026-12-18.
-- [x] Real network smoke for provider connections and catalog refresh — user confirmed 2026-12-18.
+### Immediate (before commit)
+- [ ] Review `git diff` for accidental noise/secrets; confirm no `.env`, DB, logs, or prototype folders are staged.
+- [ ] Human smoke: real microphone wake-word/continuous-listening flow, room-noise false wakes, barge-in on headphones vs speakers, End Conversation / Stop Speaking / Mute behavior.
+- [ ] Real GUI smoke for persistence: restart app and confirm last conversation restores (and that privacy toggle disables restore).
+- [ ] Decide commit scope/message(s) for the uncommitted feature+docs work (no commit/push performed by this documentation pass).
 
-### Stage 7.5 Part B (implemented, GUI/network/restart smoke passed 2026-12-18)
-- [x] Translation model catalog: lazy online Argos package index fetch + local cache (`app/translation/catalog.py`); browse/install/remove additional language pairs with progress/cancel; pinned en?ja fallback kept when index unavailable.
-- [x] Translation language selection expanded beyond en?ja for manual source/target and installed/catalog pairs; auto-detect remains honest (en/ja script detection only; unsupported/ambiguous scripts require manual choice).
-- [x] Translation page lag fix: page activation no longer rebuilds catalog rows; rows build lazily via "Browse models"/refresh/debounced filter in 25-row pages, and unchanged model statuses/language lists skip redundant widget work (measured ~16-90 ms activation with a 100-package cached catalog vs. full rebuild before).
-- [x] Real GUI smoke: Settings AI connections + Translation catalog refresh/browse/install/remove/translate flows; Translation page activation no longer lags.
-- [x] Real network smoke for provider connections and catalog refresh (user confirmed working 2026-12-18).
-- [x] Real restart smoke for provider connection persistence/settings (user confirmed working 2026-12-18).
-
-### Stage 8 (implemented, verified 2026-12-18)
-- [x] Activity page now uses real `TimingEvent` values (first audio, STT, first token, text complete, total, RAM and per-turn CPU), shows `—` before the first turn, and lists timestamped safe errors. `performance.show_timings` hides/shows the metric grid; status rows use a generic bridge snapshot with no credentials/endpoints.
-- [x] CPU tuning: conservative OpenMP/MKL/BLAS thread defaults set before model imports, torch capped to 2 threads + 1 interop thread, explicit env values respected; Whisper `int8`/`beam_size=1` and bounded 160 ms fade retained.
-- [x] Profiling helper `scripts/profile_activity.py` (offscreen, no keys/hardware) plus existing real smoke timings in `docs/TESTING.md`; full suite **298 passed** and compileall clean.
-- [ ] Human mic/speaker/room-noise and failure-injection smoke (disconnect mic, offline reply, kill speech worker) still require the user at the laptop; see `docs/TESTING.md`.
-
-### Later stages
-- [ ] Stage 9: web-readiness/FastAPI contract docs.
+### Known follow-ups
+- [ ] Optional: add a lightweight "Clear current conversation" action that also resets the active persisted conversation context (if desired UX).
+- [ ] Optional: add screenshots to `assets/screenshots/` and reference them from README.
 
 ## 3. Critical Gotchas
 
@@ -68,5 +67,5 @@ Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Pa
 - **PySide6-free core:** no PySide6 imports in `app/core`, `app/ai`, `app/voice`, `app/translation`, `app/storage`.
 - **Qt signals:** connect `theme_changed` only to bound QObject methods; UI tests must `deleteLater()` and flush deferred deletes.
 - **Run commands:** use `.\venv\Scripts\python.exe` and set `$env:PYTHONIOENCODING='utf-8'`; for Qt tests also `$env:QT_QPA_PLATFORM='offscreen'`.
-- **Secrets:** `.env` was deleted locally at the user's request; do not recreate it. Never print/log/commit secrets. Do not commit local DB/runtime data.
+- **Secrets:** `.env` exists locally (git-ignored, untracked) and must never be printed/logged/committed. Never recreate/copy secrets from prototype folders. Do not commit local DB/runtime data.
 - **Project path has a space:** use PowerShell `-LiteralPath`/quoting or `workdir`.

@@ -19,32 +19,14 @@ needed to continue belongs in this repository.
 ## Project at a glance
 
 - **Product:** Personal AI — Windows desktop voice + text assistant (PySide6).
-- **Project root:** `C:\Users\user\Desktop\AI assistent` (note the space; the
-  folder name was chosen by the user).
 - **Python:** 3.11.9 in the project-local `venv/` — always run code with
   `.\venv\Scripts\python.exe`.
-- **Status:** Stages 0–7 implemented (Stage 7 = persistent validated settings
-  store with 30+ settings across General/AI/Voice/Performance/Privacy, custom
-  instructions + reply-language injection after identity line (D-022), 16
-  verified Kokoro voices with speed/lang, VAD/silence/wake runtime controls,
-  all wired through EngineBridge; Stage 6 = SQLite conversation history
-  + personal memory with CRUD, search, soft/hard delete, restore, provider-format
-  context window, memory toggle persisted in `app_settings`; Stage 5 = local
-  openWakeWord wake word with built-in phrase catalog, `awaiting_wake` session
-  loop, live mic indicator, enable/disable/mute, Push to talk fallback, and
-  real ONNX CPU/false-activation measurements; Stage 4 = sentence-level
-  streaming reply → speech with cancellable `stream_chat`, `SentenceBuffer`
-  ja/en/ne, bounded queue/audio pipeline, ordered playback, timing events).
-  **298 tests passing**. Typed replies can be text-only (default) or text +
-  spoken voice via the composer toggle (D-024). Live Groq streaming smoke
-  passed 2026-12-17/18 (9 deltas, first token ~1.8 s); wake measurements
-  2026-12-18 recorded in D-028 / `docs/TESTING.md`. Human microphone / wake
-  room-noise / speakers-vs-headphones check still recommended. Stages 7.5 and 8
-  (Providers & translation catalog; optimization/instrumentation/stability) are
-  complete; no page uses synthetic data.
-- **Spec sources:** `Desktop\Document1.txt` (specification) and
-  `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
-  `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.
+- **Status:** Stages 0–9 implemented. All 320 tests passing.
+  - Stage 9 (web-readiness/FastAPI contract docs) is complete; human
+    microphone/speaker/room-noise checks remain recommended.
+- **Architecture:** `app.interface` → `app.core` → `app.voice` / `app.ai` /
+  `app.translation` / `app.storage`. `app.core` and all services stay independent
+  of PySide6.
 
 ## Hard rules
 
@@ -132,18 +114,6 @@ Update before finishing:
 Then check `git status` and commit completed milestones on `main` (or a feature
 branch) when safe. Git identity is configured globally on this machine.
 
-## Current next step
-
-**Stage 9 — Web-readiness/FastAPI contract docs** (see `docs/TASKS.md` and `docs/HANDOFF.md`): Verify `app.core`/services import cleanly with PySide6 absent, define FastAPI API boundaries and event/stream contract in docs, document shared SQLite considerations for web + desktop, and confirm web interface can be added without rewriting AI/voice core. Stage 8 optimization/instrumentation/stability is complete; human mic/speaker/room-noise checks remain recommended.
-
-Never log/commit `.env` or secrets; never modify the prototype folders.
-
-Stage 5 wake-word gotchas: openWakeWord requires int16-PCM-range frames (keep
-`_to_int16` scaling), models download once on first Voice session, and wake
-wait audio must never reach VAD/STT/provider. Stage 3/5 details, file map and
-gotchas are in `docs/HANDOFF.md`; do not re-port the voice engine — it exists
-and is tested.
-
 ## Known gotchas
 
 - pip fails downloading `en_core_web_sm` from GitHub with a hash mismatch /
@@ -174,11 +144,6 @@ and is tested.
   via a here-string into `python -` turns text into `?`. Set
   `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` first, or run a
   script file / `-c`.
-- Stage 3 voice engine: `Assistant` is non-streaming (one provider `complete()`
-  + one `tts.synthesize()` per reply) with one worker thread, bounded command
-  queue and helper threads polled every 50 ms. First Kokoro synthesis includes
-  a one-time pipeline load (26–43 s measured); warmup runs in a background
-  thread when a configured voice session starts.
 - No echo cancellation: barge-in listens through the mic while speaking, so
   open speakers can self-trigger; headphones are the documented default.
 - Project `.env` now exists locally (git-ignored) with `GROQ_API_KEY`, copied

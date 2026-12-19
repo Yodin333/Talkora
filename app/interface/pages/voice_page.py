@@ -46,6 +46,9 @@ class VoicePage(QWidget):
     wake_phrase_changed = Signal(str)
     push_to_talk_requested = Signal()
     continuous_listen_changed = Signal(bool)
+    end_conversation_requested = Signal()
+    barge_in_changed = Signal(bool)
+    input_language_changed = Signal(str)
 
     def __init__(
         self,
@@ -56,6 +59,8 @@ class VoicePage(QWidget):
         wake_enabled: bool = True,
         wake_phrase: str = "hey_jarvis",
         continuous_listen: bool = False,
+        barge_in: bool = True,
+        input_language: str = "auto",
     ) -> None:
         super().__init__(parent)
         self._theme = theme
@@ -73,7 +78,14 @@ class VoicePage(QWidget):
         self._mic_active = False
         self._mic_muted = False
         self._continuous_listen = bool(continuous_listen)
+        self._barge_in = bool(barge_in)
+        self._input_language = str(input_language)
         self._last_detected_wake: tuple[str, float] = ("", 0.0)
+        self._tts_voice = "jf_alpha"
+        self._tts_speed = 1.0
+        self._tts_lang = "j"
+        self._ai_provider = ""
+        self._ai_model = ""
 
         self._build_ui()
         self.set_state("idle")
@@ -95,9 +107,9 @@ class VoicePage(QWidget):
         self._mic_pill = StatusPill(self._theme, "Microphone off", "neutral", self)
         self._mic_pill.setAccessibleName("Microphone status")
         chips.addWidget(self._mic_pill)
-        self._chip_input = self._make_chip("Input · Auto-detect (日本語 / English / नेपाली)", "neutral")
-        self._chip_output = self._make_chip("Output · 日本語 (default)", "accent")
-        self._chip_voice = self._make_chip("Voice · Kokoro jf_alpha · 1.0×", "neutral")
+        self._chip_input = self._make_chip("Input · Auto-detect", "neutral")
+        self._chip_output = self._make_chip("Output · Auto", "accent")
+        self._chip_voice = self._make_chip("Voice · —", "neutral")
         self._wake_chip = self._make_chip("Wake word: " + self._wake_label, "neutral")
         chips.addWidget(self._wake_chip)
         chips.addWidget(self._chip_input)
@@ -148,11 +160,11 @@ class VoicePage(QWidget):
         meta_row = QHBoxLayout()
         meta_row.setSpacing(8)
         meta_row.addStretch(1)
-        self._meta_language = QLabel("Current language · 日本語 (Japanese)", stage)
+        self._meta_language = QLabel("Current language · Auto", stage)
         self._meta_language.setObjectName("Caption")
         dot1 = QLabel("•", stage)
         dot1.setObjectName("Caption")
-        self._meta_voice = QLabel("Current voice · Kokoro jf_alpha · speed 1.0×", stage)
+        self._meta_voice = QLabel("Current voice · — · speed 1.0×", stage)
         self._meta_voice.setObjectName("Caption")
         meta_row.addWidget(self._meta_language)
         meta_row.addWidget(dot1)
@@ -205,6 +217,46 @@ class VoicePage(QWidget):
         self._continuous_toggle.toggled.connect(self._on_continuous_toggled)
         wake_row.addWidget(self._continuous_toggle)
 
+        # Barge-in toggle
+        barge_caption = QLabel("Barge-in", stage)
+        barge_caption.setObjectName("Caption")
+        barge_caption.setToolTip(
+            "Allow interrupting AI speech by speaking (when enabled)."
+        )
+        wake_row.addSpacing(10)
+        wake_row.addWidget(barge_caption)
+        self._barge_toggle = ToggleSwitch(self._theme, self._barge_in, stage)
+        self._barge_toggle.setAccessibleName("Barge-in (interrupt AI)")
+        self._barge_toggle.setToolTip(
+            "When on, you can interrupt the AI while it's speaking. When off, "
+            "the AI finishes its speech before listening again."
+        )
+        self._barge_toggle.toggled.connect(self._on_barge_toggled)
+        wake_row.addWidget(self._barge_toggle)
+
+        # Input language selector
+        lang_caption = QLabel("Input language", stage)
+        lang_caption.setObjectName("Caption")
+        lang_caption.setToolTip(
+            "Expected speech recognition language. Auto-detects if set to Auto."
+        )
+        wake_row.addSpacing(10)
+        wake_row.addWidget(lang_caption)
+        self._input_lang_combo = QComboBox(stage)
+        self._input_lang_combo.addItem("Auto-detect", "auto")
+        self._input_lang_combo.addItem("English", "en")
+        self._input_lang_combo.addItem("Japanese", "ja")
+        self._input_lang_combo.addItem("Nepali", "ne")
+        self._input_lang_combo.setMaximumWidth(130)
+        self._input_lang_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._input_lang_combo.setToolTip("Speech recognition expected language")
+        self._input_lang_combo.blockSignals(True)
+        index = self._input_lang_combo.findData(self._input_language)
+        self._input_lang_combo.setCurrentIndex(max(0, index))
+        self._input_lang_combo.blockSignals(False)
+        self._input_lang_combo.currentIndexChanged.connect(self._on_input_language_changed)
+        wake_row.addWidget(self._input_lang_combo)
+
         self._ptt_btn = QPushButton("Push to talk", stage)
         self._ptt_btn.setProperty("variant", "secondary")
         self._ptt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -235,11 +287,21 @@ class VoicePage(QWidget):
         self._stop_btn = QPushButton("Stop speaking", stage)
         self._stop_btn.setProperty("variant", "secondary")
         self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._stop_btn.setToolTip("Stop the current reply or spoken response")
+        self._stop_btn.setToolTip("Stop the current reply or spoken response (keeps conversation active)")
         self._stop_btn.setIconSize(QSize(14, 14))
         self._stop_btn.clicked.connect(self.stop_requested)
         apply_button_icon(self._stop_btn, "stop", "error", self._theme, 14)
         controls.addWidget(self._stop_btn)
+
+        # End Conversation button - distinct from Stop Speaking
+        self._end_btn = QPushButton("End conversation", stage)
+        self._end_btn.setProperty("variant", "secondary")
+        self._end_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._end_btn.setToolTip("End the active voice conversation: stop playback, stop listening, return to wake detection")
+        self._end_btn.setIconSize(QSize(14, 14))
+        self._end_btn.clicked.connect(self.end_conversation_requested)
+        apply_button_icon(self._end_btn, "x", "warning", self._theme, 14)
+        controls.addWidget(self._end_btn)
 
         self._retry_btn = QPushButton("Try again", stage)
         self._retry_btn.setProperty("variant", "primary")
@@ -428,6 +490,43 @@ class VoicePage(QWidget):
     def is_continuous_listen(self) -> bool:
         return bool(self._continuous_listen)
 
+    def _on_barge_toggled(self, checked: bool) -> None:
+        self._barge_in = bool(checked)
+        self.barge_in_changed.emit(bool(checked))
+
+    def set_barge_in(self, enabled: bool) -> None:
+        self._barge_in = bool(enabled)
+        if hasattr(self, "_barge_toggle") and self._barge_toggle.isChecked() != self._barge_in:
+            self._barge_toggle.set_checked_silently(self._barge_in)
+
+    def _on_input_language_changed(self, index: int) -> None:
+        key = self._input_lang_combo.itemData(index)
+        if not key:
+            return
+        self._input_language = str(key)
+        self._update_input_chip()
+        self.input_language_changed.emit(str(key))
+
+    def set_input_language(self, language: str) -> None:
+        self._input_language = str(language)
+        if hasattr(self, "_input_lang_combo"):
+            index = self._input_lang_combo.findData(self._input_language)
+            if index >= 0 and self._input_lang_combo.currentIndex() != index:
+                self._input_lang_combo.blockSignals(True)
+                self._input_lang_combo.setCurrentIndex(index)
+                self._input_lang_combo.blockSignals(False)
+            self._update_input_chip()
+
+    def _update_input_chip(self) -> None:
+        lang_labels = {
+            "auto": "Auto-detect",
+            "en": "English",
+            "ja": "Japanese",
+            "ne": "Nepali",
+        }
+        label = lang_labels.get(self._input_language, "Auto-detect")
+        self._chip_input.setText(f"Input · {label}")
+
     def _toggle_mute(self) -> None:
         self._mute_btn.toggle()
 
@@ -445,4 +544,58 @@ class VoicePage(QWidget):
         apply_button_icon(self._ptt_btn, "mic", "secondary", self._theme, 16)
         apply_button_icon(self._stop_btn, "stop", "error", self._theme, 14)
         apply_button_icon(self._retry_btn, "retry", "on_accent", self._theme, 15)
+        apply_button_icon(self._end_btn, "x", "warning", self._theme, 14)
         apply_button_icon(self._chat_btn, "chat", "secondary", self._theme, 16)
+
+    def update_engine_info(self, info: dict) -> None:
+        """Update dynamic chips/meta from engine status snapshot."""
+        # Update AI provider/model
+        ai_provider = info.get("ai_provider", "")
+        ai_model = info.get("ai_model", "")
+        if ai_provider:
+            self._ai_provider = ai_provider
+        if ai_model:
+            self._ai_model = ai_model
+
+        # Update TTS info
+        tts_voice = info.get("tts_voice")
+        if tts_voice:
+            self._tts_voice = tts_voice
+        tts_speed = info.get("tts_speed")
+        if tts_speed is not None:
+            self._tts_speed = float(tts_speed)
+        tts_lang = info.get("tts_lang")
+        if tts_lang:
+            self._tts_lang = tts_lang
+
+        # Update chips
+        self._update_chips()
+        self._update_meta()
+
+    def _update_chips(self) -> None:
+        # Output language chip based on reply language setting
+        reply_lang = getattr(self, '_reply_language', 'auto')
+        output_labels = {
+            "auto": "Auto",
+            "en": "English",
+            "ja": "Japanese",
+            "ne": "Nepali",
+            "custom": "Custom",
+        }
+        output_label = output_labels.get(reply_lang, "Auto")
+        self._chip_output.setText(f"Output · {output_label}")
+
+        # Voice chip
+        self._chip_voice.setText(f"Voice · {self._tts_voice} · {self._tts_speed:.1f}×")
+
+    def _update_meta(self) -> None:
+        # Meta language
+        lang_names = {
+            "j": "Japanese",
+            "a": "English",
+        }
+        tts_lang_name = lang_names.get(self._tts_lang, self._tts_lang)
+        self._meta_language.setText(f"Current language · {tts_lang_name}")
+
+        # Meta voice
+        self._meta_voice.setText(f"Current voice · {self._tts_voice} · speed {self._tts_speed:.1f}×")

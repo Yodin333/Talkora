@@ -98,6 +98,9 @@ _CMD_SET_TTS_VOICE = "set_tts_voice"
 _CMD_SET_TTS_SPEED = "set_tts_speed"
 _CMD_SET_TTS_LANG = "set_tts_lang"
 _CMD_SET_SYSTEM_PROMPT = "set_system_prompt"
+_CMD_SET_BARGE_IN = "set_barge_in"
+_CMD_SET_INPUT_LANGUAGE = "set_input_language"
+_CMD_END_CONVERSATION = "end_conversation"
 _CMD_SHUTDOWN = "shutdown"
 
 _SILENCE = np.zeros(CHUNK_SIZE, dtype=np.float32)
@@ -231,6 +234,10 @@ class Assistant:
         self._ptt_timeout_s = max(0.05, float(push_to_talk_timeout_s))
         self._wake_capture_timeout_s = max(0.05, float(wake_capture_timeout_s))
         self._mic_status: tuple[bool, bool, str] | None = None
+
+        # Barge-in and input language settings
+        self._barge_in = True
+        self._input_language = "auto"
 
     # ------------------------------------------------------------- public API
     def add_listener(self, listener: Callable[[AssistantEvent], None]) -> None:
@@ -406,6 +413,21 @@ class Assistant:
         """Update system prompt (for custom instructions/reply language)."""
         self._ensure_worker()
         self._submit((_CMD_SET_SYSTEM_PROMPT, str(system_prompt)))
+
+    def set_barge_in(self, enabled: bool) -> None:
+        """Enable/disable barge-in (interrupting AI speech with voice)."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_BARGE_IN, bool(enabled)))
+
+    def set_input_language(self, language: str) -> None:
+        """Update speech recognition expected language (auto, en, ja, ne)."""
+        self._ensure_worker()
+        self._submit((_CMD_SET_INPUT_LANGUAGE, str(language)))
+
+    def end_conversation(self) -> None:
+        """End the active voice conversation: stop playback/listening, cancel pending ops, return to wake detection if enabled."""
+        self._ensure_worker()
+        self._submit((_CMD_END_CONVERSATION,))
 
     def shutdown(self, timeout: float = 6.0) -> None:
         """Stop the worker, cancel work, close audio and terminate the TTS worker.
@@ -614,6 +636,12 @@ class Assistant:
             self._tts_lang = str(command[1])
         elif kind == _CMD_SET_SYSTEM_PROMPT:
             self._system_prompt = str(command[1])
+        elif kind == _CMD_SET_BARGE_IN:
+            self._barge_in = bool(command[1])
+        elif kind == _CMD_SET_INPUT_LANGUAGE:
+            self._input_language = str(command[1])
+        elif kind == _CMD_END_CONVERSATION:
+            self._handle_end_conversation()
 
     def _session_alive(self, token: threading.Event | None) -> bool:
         if self._shutdown or self._pending_restart:
@@ -634,6 +662,38 @@ class Assistant:
             self._audio.stop_playback()
         except Exception:
             pass
+
+    def _handle_end_conversation(self) -> None:
+        """End the active voice conversation: stop playback/listening, cancel pending ops, return to wake detection if enabled."""
+        # Cancel any active reply/playback
+        cancel = self._active_cancel
+        if cancel is not None:
+            cancel.set()
+        try:
+            self._audio.stop_playback()
+        except Exception:
+            pass
+        # Close microphone input
+        try:
+            if self._audio.input_active():
+                self._audio.close_input()
+        except Exception:
+            pass
+        # Reset VAD/detector
+        detector = self._detector
+        if detector is not None:
+            detector.reset()
+        self._vad.reset()
+        # If continuous listening was active, disable it
+        if self._continuous_listen:
+            self._continuous_listen = False
+        # Emit mic status off
+        self._emit_mic_status(False, "Conversation ended")
+        # If wake mode is enabled, return to AWAITING_WAKE state
+        if self._wake_mode and self._wake_enabled:
+            self._set_state(AssistantState.AWAITING_WAKE, f'Say "{self._wake_label()}" to start a new conversation.')
+        else:
+            self._set_state(AssistantState.IDLE, "Conversation ended. Press Push to talk or enable wake word.")
 
     # -------------------------------------------------------------- events/state
     def _emit(self, event: AssistantEvent) -> None:
@@ -1828,8 +1888,10 @@ class Assistant:
         """
         self._set_state(AssistantState.TRANSCRIBING)
         stt_started = time.monotonic()
+        # Pass input language to STT if not auto
+        stt_language = self._input_language if self._input_language != "auto" else None
         try:
-            result = self._stt.transcribe(audio)
+            result = self._stt.transcribe(audio, language=stt_language)
         except VoiceError as exc:
             self._fail_and_wait(str(exc), token)
             return None
@@ -1858,7 +1920,7 @@ class Assistant:
                 speak=True,
                 cancel_ev=cancel_ev,
                 token=token,
-                allow_barge_in=True,
+                allow_barge_in=self._barge_in,
                 stt_s=stt_s,
                 capture_s=capture_s,
             )

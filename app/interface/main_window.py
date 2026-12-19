@@ -95,7 +95,20 @@ class MainWindow(QMainWindow):
         self._size_to_screen()
 
         theme.theme_changed.connect(self._on_theme_changed)
-        self.show_page("chat", animate=False)
+
+        # Honor general.startup_page setting
+        startup_page = "chat"
+        settings_store = bridge.settings_store()
+        if settings_store:
+            startup_page = settings_store.get("general.startup_page")
+        if startup_page not in self._pages:
+            startup_page = "chat"
+        self.show_page(startup_page, animate=False)
+
+        # Restore last conversation if on chat page
+        if startup_page == "chat":
+            chat: ChatPage = self._pages["chat"]  # type: ignore[assignment]
+            chat.restore_last_conversation()
 
     # ------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
@@ -193,6 +206,7 @@ class MainWindow(QMainWindow):
         voice.wake_enabled_changed.connect(self._bridge.set_wake_word_enabled)
         voice.wake_phrase_changed.connect(self._bridge.set_wake_phrase)
         voice.continuous_listen_changed.connect(self._on_voice_continuous_listen_changed)
+        voice.end_conversation_requested.connect(self._bridge.end_conversation)
         voice.push_to_talk_requested.connect(self._bridge.push_to_talk)
         self._bridge.mic_status_changed.connect(voice.set_mic_status)
         self._bridge.wake_state_changed.connect(voice.set_wake_state)
@@ -204,11 +218,37 @@ class MainWindow(QMainWindow):
             continuous = False
         voice.set_continuous_listen(continuous)
         settings.set_continuous_listen(continuous)
+        # continuous_listen is already applied to Assistant in bootstrap.py, don't send duplicate command
+
+        # Apply persisted barge-in setting (NOT in Assistant constructor, must apply via bridge)
+        barge_in_setting = self._bridge.get_setting("voice.barge_in")
+        barge_in = True if barge_in_setting is None else bool(barge_in_setting)
+        voice.set_barge_in(barge_in)
+        self._bridge.set_barge_in(barge_in)
+
+        # Apply persisted input language setting (NOT in Assistant constructor, must apply via bridge)
+        input_lang_setting = self._bridge.get_setting("voice.input_language")
+        input_lang = "auto" if input_lang_setting is None else str(input_lang_setting)
+        voice.set_input_language(input_lang)
+        self._bridge.set_input_language(input_lang)
 
         # Settings voice controls <-> engine (settings calls bridge directly; only sync state from engine)
         self._bridge.wake_state_changed.connect(settings.set_wake_state)
         self._bridge.mic_status_changed.connect(settings.set_mic_status)
         settings.continuous_listen_changed.connect(voice.set_continuous_listen)
+        settings.barge_in_changed.connect(self._bridge.set_barge_in)
+        settings.input_language_changed.connect(self._bridge.set_input_language)
+
+        # VoicePage direct controls -> engine
+        voice.barge_in_changed.connect(self._bridge.set_barge_in)
+        voice.input_language_changed.connect(self._bridge.set_input_language)
+
+        # Sidebar dynamic status
+        self._sidebar.set_bridge(self._bridge)
+        self._bridge.ai_connections_changed.connect(self._sidebar._refresh_status)
+
+        # Voice page dynamic engine info
+        self._bridge.ai_connections_changed.connect(self._on_ai_connections_changed)
 
         # Translation page <-> engine
         self._bridge.translation_started.connect(translation.on_translation_started)
@@ -305,6 +345,15 @@ class MainWindow(QMainWindow):
         settings: SettingsPage = self._pages["settings"]  # type: ignore[assignment]
         settings.set_continuous_listen(enabled, save=True)
         self._bridge.set_continuous_listen(enabled)
+
+    def _on_ai_connections_changed(self) -> None:
+        """Update VoicePage with dynamic AI provider/model info."""
+        voice: VoicePage = self._pages["voice"]  # type: ignore[assignment]
+        try:
+            snapshot = self._bridge.engine_status_snapshot()
+            voice.update_engine_info(snapshot)
+        except Exception:
+            pass
 
     def _show_voice_page(self) -> None:
         self.show_page("voice")

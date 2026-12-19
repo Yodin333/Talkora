@@ -1,10 +1,6 @@
 # Architecture — Personal AI
 
-Status: **Stage 5 baseline** (§4 marks what exists today; Stage 5 wake word,
-Stage 4 streaming, Stage 3.5 offline English ↔ Japanese translation, Stage 3
-voice engine). This document describes both what exists today and the target
-design for the next stages. When the design changes, update this file and record
-the reason in `docs/DECISIONS.md`.
+Status: **Stages 0?9 implemented** (320 tests passing). This document describes the current architecture and the remaining web-readiness target. Stages 3?5 (voice/translation/streaming/wake word), Stage 6 (persistence), Stage 7/7.5 (settings + provider connections), Stage 8 (optimization/instrumentation), and Stage 9 (FastAPI contract docs) are complete. The 2026-12-19 working tree also includes conversation persistence/restore, continuous listening, configurable barge-in, and distinct Stop Speaking / Mute Microphone / End Conversation controls. When the design changes, update this file and record the reason in `docs/DECISIONS.md`.
 
 ## 1. Design principles
 

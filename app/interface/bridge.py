@@ -85,6 +85,9 @@ class EngineBridge(QObject):
     ai_test_finished = Signal(str, object)  # request_id, ConnectionTestResult
     ai_models_discovered = Signal(str, object, str)  # request_id, list[ModelInfo], error_message
 
+    # Settings change signal
+    settings_changed = Signal(str, object)  # key, value
+
     def __init__(self, assistant, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._assistant = assistant
@@ -296,20 +299,31 @@ class EngineBridge(QObject):
         store = self._settings_store
         if store is None:
             return False, "Settings store not available"
-        return store.set(key, value)
+        ok, err = store.set(key, value)
+        if ok:
+            self.settings_changed.emit(key, value)
+        return ok, err
 
     def set_settings(self, values: dict) -> tuple[bool, str]:
         """Set multiple settings atomically. Returns (success, error_message)."""
         store = self._settings_store
         if store is None:
             return False, "Settings store not available"
-        return store.set_many(values)
+        ok, err = store.set_many(values)
+        if ok:
+            for key, value in values.items():
+                self.settings_changed.emit(key, value)
+        return ok, err
 
     def reset_settings_to_defaults(self, prefix: str | None = None) -> None:
         """Reset settings to defaults (optionally only a section)."""
         store = self._settings_store
         if store is not None:
             store.reset_to_defaults(prefix)
+            # Emit for all reset keys
+            for spec in store._get_all_specs():
+                if prefix is None or spec.key.startswith(prefix):
+                    self.settings_changed.emit(spec.key, spec.default)
 
     def engine_status_snapshot(self) -> dict:
         """Return safe, generic service status for the Activity page.
@@ -349,12 +363,26 @@ class EngineBridge(QObject):
         except Exception:
             pass
 
+        svc = self._ai_service
+        active_provider = ""
+        active_model = ""
+        if svc is not None:
+            try:
+                info = svc.active_connection_info()
+                active_provider = str(getattr(info, "provider_id", "") or "")
+                active_model = str(getattr(info, "model", "") or "")
+            except Exception:
+                pass
+
         return {
             "ai_label": active_label,
             "ai_ready": ai_ready,
+            "ai_provider": active_provider,
+            "ai_model": active_model,
             "stt_model": str(setting("performance.whisper_model", "base")),
             "tts_voice": str(setting("voice.tts_voice", "jf_alpha")),
             "tts_speed": float(setting("voice.tts_speed", 1.0)),
+            "tts_lang": str(setting("voice.tts_lang", "j")),
             "wake_enabled": bool(setting("voice.wake_enabled", True)),
             "translation_installed": installed,
         }
@@ -659,6 +687,21 @@ class EngineBridge(QObject):
 
     def set_system_prompt(self, system_prompt: str) -> None:
         self._assistant.set_system_prompt(str(system_prompt))
+
+    def set_barge_in(self, enabled: bool) -> None:
+        setter = getattr(self._assistant, "set_barge_in", None)
+        if callable(setter):
+            setter(bool(enabled))
+
+    def set_input_language(self, language: str) -> None:
+        setter = getattr(self._assistant, "set_input_language", None)
+        if callable(setter):
+            setter(str(language))
+
+    def end_conversation(self) -> None:
+        setter = getattr(self._assistant, "end_conversation", None)
+        if callable(setter):
+            setter()
 
     def shutdown(self) -> None:
         self._closing = True

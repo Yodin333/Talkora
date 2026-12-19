@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import uuid
 
 from PySide6.QtCore import QObject, Signal
 
@@ -20,9 +21,10 @@ _MONTHS = (
 
 @dataclass
 class MockMessage:
-    role: str  # "user" | "assistant"
-    content: str
-    timestamp: datetime
+    id: str = ""
+    role: str = ""  # "user" | "assistant"
+    content: str = ""
+    timestamp: datetime | None = None
 
 
 @dataclass
@@ -70,7 +72,7 @@ def format_full_date(dt: datetime) -> str:
 
 def _build_sample_conversations(now: datetime) -> list[MockConversation]:
     def m(role: str, content: str, minutes_ago: int) -> MockMessage:
-        return MockMessage(role, content, now - timedelta(minutes=minutes_ago))
+        return MockMessage(role=role, content=content, timestamp=now - timedelta(minutes=minutes_ago))
 
     return [
         MockConversation(
@@ -254,3 +256,43 @@ class MockStore(QObject):
         if self.memory_enabled != enabled:
             self.memory_enabled = enabled
             self.memory_enabled_changed.emit(enabled)
+
+    # ------------------------------------------------------------ messages
+    def add_message(self, conversation_id: str, role: str, content: str, modality: str = "text", language: str | None = None, meta_json: str | None = None) -> MockMessage:
+        conversation = self.get_conversation(conversation_id)
+        if conversation is None:
+            return None
+        message = MockMessage(
+            id=f"msg-{uuid.uuid4().hex[:8]}",
+            role=role,
+            content=content,
+            timestamp=datetime.now(),
+        )
+        conversation.messages.append(message)
+        conversation.updated_at = datetime.now()
+        self.notify_conversations_changed()
+        return message
+
+    def update_message(self, conversation_id: str, message: MockMessage) -> bool:
+        conversation = self.get_conversation(conversation_id)
+        if conversation is None or not message.id:
+            return False
+        for i, m in enumerate(conversation.messages):
+            if m.id == message.id:
+                conversation.messages[i] = message
+                conversation.updated_at = datetime.now()
+                self.notify_conversations_changed()
+                return True
+        return False
+
+    def delete_message(self, conversation_id: str, message_id: str) -> bool:
+        conversation = self.get_conversation(conversation_id)
+        if conversation is None:
+            return False
+        before = len(conversation.messages)
+        conversation.messages = [m for m in conversation.messages if m.id != message_id]
+        if len(conversation.messages) != before:
+            conversation.updated_at = datetime.now()
+            self.notify_conversations_changed()
+            return True
+        return False
