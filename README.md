@@ -94,11 +94,10 @@ Auto-detect is available for speech recognition. Reply language defaults to resp
 Application screenshots will go here. Add images to `assets/screenshots/` and reference them:
 
 ```markdown
-<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/c1694e10-8c79-49ab-b9a1-dae0575b94b9" />
-
- 
-![Chat page](assets/screenshots/chat.png)  
-![Settings page](assets/screenshots/settings.png)
+![Chat page](assets/screenshot/chat.png)
+![voice page](assets/screenshot/voice.png)
+![Chat page](assets/screenshot/Translation.png)  
+![Settings page](assets/screenshot/setting.png)
 ```
 
 No screenshots are currently included in the repository. Contributions welcome.
