@@ -70,7 +70,7 @@ from .events import (
     WakeStateChanged,
     WakeWordDetected,
 )
-from .timing import sample_process_ram_mb
+from .timing import ProcessCpuSampler, sample_process_ram_mb
 
 logger = logging.getLogger(__name__)
 
@@ -961,6 +961,7 @@ class Assistant:
         captured during a barge-in.
         """
         t0 = time.monotonic()
+        cpu_sampler = ProcessCpuSampler()
         turn_id = next(self._turn_ids)
         self._set_state(AssistantState.THINKING)
         self._emit(ReplyStarted())
@@ -1300,6 +1301,7 @@ class Assistant:
                 first_audio_s=first_audio_s,
                 total_s=total_s,
                 ram_mb=sample_process_ram_mb(),
+                cpu_percent=cpu_sampler.percent(total_s),
                 cancelled=(status != "ok"),
             )
         )

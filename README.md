@@ -21,8 +21,7 @@ history and personal memory.
 > scoring stays local. **Translation** runs 100% offline via Argos Translate
 > (`en ↔ ja` only, one-time model download in the app) with click-only Kokoro
 > speech sharing the single speech worker. **History and Memory pages now use
-> real SQLite storage (Stage 6 complete); Settings page fully persistent
-> (Stage 7 complete); Activity page still uses sample data.** See
+> real SQLite storage (Stage 6 complete); Settings page fully persistent (Stage 7 complete); Activity page shows live timing/error/status data from real engine events (Stage 8 complete).** See
 > [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) and
 > [`docs/TASKS.md`](docs/TASKS.md).
 

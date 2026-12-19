@@ -34,7 +34,13 @@
    - Secure credential storage: Windows DPAPI encryption for stored API keys; `.env`/env legacy Groq migration supported; keys never logged/committed/shown.
    - Optional automatic backup fallback (disabled by default, single-hop, clearly indicated, never silently overwrites primary).
 
-5. **Future Web Readiness (Stage 9)**
+5. **Observability & CPU-First Stability (Stage 8, complete)**
+   - Activity page shows real per-turn timings (first audio, STT, first token, text complete, total), process RAM and average CPU percent of one core from `TimingEvent`; no demo values.
+   - `performance.show_timings` controls metric visibility; generic service status and bounded timestamped safe errors come through `EngineBridge` without exposing credentials, endpoints or engine library names.
+   - CPU thread pools for torch/OpenMP/MKL/BLAS are capped conservatively before model imports, with explicit environment overrides; Whisper remains CPU `int8`/`beam_size=1` and UI animations stay bounded.
+   - Robustness paths for mic/device failures, provider/network failures, TTS/playback errors, cancellation and safe shutdown are covered by tests and visible in-app as safe errors.
+
+6. **Future Web Readiness (Stage 9)**
    - Keep `app/core`, `app/ai`, `app/voice`, `app/translation`, `app/storage` 100% free of PySide6 so a future FastAPI backend can reuse them cleanly.
 
 ---

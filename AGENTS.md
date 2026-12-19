@@ -35,13 +35,13 @@ needed to continue belongs in this repository.
   real ONNX CPU/false-activation measurements; Stage 4 = sentence-level
   streaming reply → speech with cancellable `stream_chat`, `SentenceBuffer`
   ja/en/ne, bounded queue/audio pipeline, ordered playback, timing events).
-  **266 tests passing**. Typed replies can be text-only (default) or text +
+  **298 tests passing**. Typed replies can be text-only (default) or text +
   spoken voice via the composer toggle (D-024). Live Groq streaming smoke
   passed 2026-12-17/18 (9 deltas, first token ~1.8 s); wake measurements
   2026-12-18 recorded in D-028 / `docs/TESTING.md`. Human microphone / wake
-  room-noise / speakers-vs-headphones check still recommended. **Stage 7.5
-  (Providers & translation catalog) is next.** Activity page still uses in-memory
-  sample data.
+  room-noise / speakers-vs-headphones check still recommended. Stages 7.5 and 8
+  (Providers & translation catalog; optimization/instrumentation/stability) are
+  complete; no page uses synthetic data.
 - **Spec sources:** `Desktop\Document1.txt` (specification) and
   `Desktop\Document2.txt` (master prompt). Their requirements are summarized in
   `docs/PROJECT_PLAN.md` and `docs/ARCHITECTURE.md`.
@@ -134,16 +134,9 @@ branch) when safe. Git identity is configured globally on this machine.
 
 ## Current next step
 
-**Stage 6 — Memory** (see `docs/TASKS.md` and `docs/HANDOFF.md`): SQLite
-conversation/history + personal memory CRUD, search/rename/delete, memory
-toggle, wire History/Memory pages to real storage, tests and docs. Stage 5
-(wake word) is complete and tested; its engine sits behind the PySide6-free
-`app/voice/wake_word.py` interface (D-028). A human hardware check (real
-microphone voice loop, wake false activations on room noise, barge-in on laptop
-speakers vs headphones) is still worth doing and recording in
-`docs/TESTING.md` when the user is at the laptop. Keep the “You are Personal
-AI…” identity line in the system prompt (D-022). Never log/commit `.env` or
-secrets; never modify the prototype folders.
+**Stage 9 — Web-readiness/FastAPI contract docs** (see `docs/TASKS.md` and `docs/HANDOFF.md`): Verify `app.core`/services import cleanly with PySide6 absent, define FastAPI API boundaries and event/stream contract in docs, document shared SQLite considerations for web + desktop, and confirm web interface can be added without rewriting AI/voice core. Stage 8 optimization/instrumentation/stability is complete; human mic/speaker/room-noise checks remain recommended.
+
+Never log/commit `.env` or secrets; never modify the prototype folders.
 
 Stage 5 wake-word gotchas: openWakeWord requires int16-PCM-range frames (keep
 `_to_int16` scaling), models download once on first Voice session, and wake

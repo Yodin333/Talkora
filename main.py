@@ -20,6 +20,9 @@ import sys
 def main() -> int:
     """Start Personal AI and return a process exit code."""
     try:
+        from app.core.config import configure_cpu_environment
+
+        configure_cpu_environment()
         from app.interface.main_window import run
     except ImportError:
         print("Personal AI - desktop interface is not available in this environment.")

@@ -85,6 +85,8 @@ class SettingsPage(QWidget):
     theme_requested = Signal(str)
     wake_enabled_changed = Signal(bool)
     wake_phrase_changed = Signal(str)
+    settings_changed = Signal(str, object)
+    timings_visibility_changed = Signal(bool)
 
     def __init__(
         self,
@@ -1157,7 +1159,9 @@ class SettingsPage(QWidget):
             self._save_setting("performance.whisper_model", str(model))
 
     def _on_timing_changed(self, checked: bool) -> None:
-        self._save_setting("performance.show_timings", bool(checked))
+        enabled = bool(checked)
+        self._save_setting("performance.show_timings", enabled)
+        self.timings_visibility_changed.emit(enabled)
 
     def _on_debug_changed(self, state: int) -> None:
         self._save_setting("performance.debug_logging", bool(state))
@@ -1209,6 +1213,7 @@ class SettingsPage(QWidget):
             if not ok:
                 logger.warning("Failed to save setting %s: %s", key, err)
         self._settings[key] = value
+        self.settings_changed.emit(str(key), value)
 
     def _rebuild_system_prompt(self) -> None:
         """Rebuild system prompt from custom instructions and reply language."""

@@ -311,6 +311,54 @@ class EngineBridge(QObject):
         if store is not None:
             store.reset_to_defaults(prefix)
 
+    def engine_status_snapshot(self) -> dict:
+        """Return safe, generic service status for the Activity page.
+
+        No credentials, endpoints or engine-specific library names are exposed.
+        Missing components degrade to neutral defaults instead of raising.
+        """
+        store = self._settings_store
+
+        def setting(key: str, default):
+            if store is None:
+                return default
+            try:
+                value = store.get(key)
+            except Exception:
+                return default
+            return default if value is None else value
+
+        active_label = "Unconfigured"
+        ai_ready = False
+        svc = self._ai_service
+        if svc is not None:
+            try:
+                info = svc.active_connection_info()
+                label = str(getattr(info, "label", "") or "").strip()
+                if label:
+                    active_label = label
+                    ai_ready = label.lower() != "unconfigured"
+            except Exception:
+                pass
+
+        installed = 0
+        try:
+            for status in self.translation_model_statuses():
+                if getattr(status, "installed", False):
+                    installed += 1
+        except Exception:
+            pass
+
+        return {
+            "ai_label": active_label,
+            "ai_ready": ai_ready,
+            "stt_model": str(setting("performance.whisper_model", "base")),
+            "tts_voice": str(setting("voice.tts_voice", "jf_alpha")),
+            "tts_speed": float(setting("voice.tts_speed", 1.0)),
+            "wake_enabled": bool(setting("voice.wake_enabled", True)),
+            "translation_installed": installed,
+        }
+
     # ------------------------------------------------- AI connection manager
     def has_ai_service(self) -> bool:
         return self._ai_service is not None

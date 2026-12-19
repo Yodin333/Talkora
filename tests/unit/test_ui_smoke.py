@@ -25,6 +25,7 @@ from app.core.events import (
     ReplyFinished,
     ReplyStarted,
     StateChanged,
+    TimingEvent,
     UserUtterance,
     WakeStateChanged,
     WakeWordDetected,
@@ -1090,16 +1091,52 @@ def test_memory_toggle_crud_and_settings_sync(window, qt_app, monkeypatch):
 
 
 # ------------------------------------------------------------------- activity
-def test_activity_page_sample_cards(window, qt_app):
+def test_activity_page_live_metrics_and_errors(window, qt_app):
     window.show_page("activity", animate=False)
     qt_app.processEvents()
     activity = window.activity_page()
     assert activity.isVisible()
-    from PySide6.QtWidgets import QFrame
+    from PySide6.QtWidgets import QFrame, QLabel
 
     metric_cards = [w for w in activity.findChildren(QFrame) if w.property("card") == "true"]
-    # Six metric cards + model status card + recent errors card.
-    assert len(metric_cards) == 8
+    # Seven metric cards + model status card + recent errors card.
+    assert len(metric_cards) == 9
+
+    # No synthetic values before the first turn.
+    assert all(label.text() == "—" for label in activity._metric_values.values())
+
+    snapshot = window.bridge().engine_status_snapshot()
+    assert snapshot["ai_ready"] is False
+    assert snapshot["stt_model"] == "base"
+
+    activity.on_timing_event(
+        TimingEvent(
+            turn_id=1,
+            first_audio_s=1.25,
+            stt_s=0.4,
+            first_token_s=0.3,
+            text_complete_s=1.1,
+            total_s=2.75,
+            ram_mb=612.4,
+            cpu_percent=18.6,
+        )
+    )
+    qt_app.processEvents()
+    assert activity._metric_values["first_audio"].text() == "1.25"
+    assert activity._metric_values["ram"].text() == "612"
+    assert activity._metric_values["cpu"].text() == "19"
+
+    activity.on_error(" Microphone disconnected. Reconnect it and try again. ")
+    qt_app.processEvents()
+    error_labels = [
+        w.text()
+        for w in activity.findChildren(QLabel)
+        if "Microphone disconnected" in w.text()
+    ]
+    assert len(error_labels) == 1
+
+    activity.set_timings_visible(False)
+    assert activity._metrics_host.isVisible() is False
 
 
 # ------------------------------------------------------------------- settings
@@ -1113,6 +1150,14 @@ def test_settings_sections(window, qt_app):
         qt_app.processEvents()
         assert settings.current_section() == key
         assert settings._section_buttons[key].isChecked()
+
+    # The Performance toggle now controls the Activity metric cards.
+    settings._timing_toggle.setChecked(False)
+    qt_app.processEvents()
+    assert window.activity_page()._metrics_host.isHidden() is True
+    settings._timing_toggle.setChecked(True)
+    qt_app.processEvents()
+    assert window.activity_page()._metrics_host.isHidden() is False
 
 
 def test_settings_wake_controls_and_mic_status(window, qt_app, fake_assistant):

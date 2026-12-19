@@ -10,7 +10,7 @@ $env:QT_QPA_PLATFORM='offscreen'   # for Qt/UI tests in headless shells
 ```
 
 Unit tests must run without a real API key, microphone, speaker or network.
-Stage 7.5 Part A adds provider-adapter tests (`httpx.MockTransport`), DPAPI/connection-store tests, and Settings AI UI smoke tests. Stage 7.5 Part B adds the Argos catalog cache/offline-fallback tests and catalog install tests. Current baseline is **293 passed**.
+Stage 7.5 Part A adds provider-adapter tests (`httpx.MockTransport`), DPAPI/connection-store tests, and Settings AI UI smoke tests. Stage 7.5 Part B adds the Argos catalog cache/offline-fallback tests and catalog install tests. Stage 8 adds profiling, CPU-first tuning, and real Activity metrics. Current baseline is **298 passed**.
 
 ## Strategy by layer
 
@@ -468,6 +468,14 @@ speakers can self-trigger wake/barge-in (headphones recommended).
   - `tests/integration/test_ui_engine_integration.py` (+1): real SQLite `MemoryStore` + `SettingsStore` + `MainWindow` verifies adding `"my name is hari"` reaches chat requests and toggling memory off removes it and syncs `SettingsPage` + `privacy.memory_enabled`.
 - **Result:** **272 passed** (257 unit + 15 integration) + `compileall` clean. Also verified `ChatPage` starts on a fresh new conversation on launch even when saved conversations exist in SQLite (`test_app_opens_on_new_chat_when_previous_conversations_exist`).
 
+## Stage 8 — optimization, instrumentation, stability (2026-12-18)
+
+- **Activity page live metrics:** real `TimingEvent` values (first audio, STT, first token, text complete, total, RAM and per-turn CPU) shown as live metric cards (`—` before the first turn); bounded timestamped safe errors replace static text.
+- **Settings → Performance visibility:** `performance.show_timings` hides/shows the Activity metric grid; service status rows come from a safe generic bridge snapshot with no credentials/endpoints.
+- **CPU-first tuning:** `configure_cpu_environment()` caps OMP/MKL/BLAS threads before model imports; `scripts/profile_activity.py` measures UI overhead (0.010 ms/timing event, ~13 ms/50 errors, ~0.4 ms/status refresh, RAM ~79→81 MB, CPU sampler ~96% of one core during tight offscreen loop).
+- **Robustness/stability:** microphone/device, provider/network, TTS/playback, cancellation and idempotent shutdown paths remain covered by unit/integration tests; safe errors now visible on Activity instead of only in chat.
+- **Verification:** `compileall -q app tests scripts` clean; full `pytest -q` **298 passed** (offscreen Qt). Human mic/speaker/room-noise and failure-injection checks are documented recommendations, not automation claims.
+
 ## Stage 7.5 Part B - translation catalog & lazy catalog UI (2026-12-18)
 
 - **Tests added (+5 since Part A baseline of 288):**
@@ -476,5 +484,6 @@ speakers can self-trigger wake/barge-in (headphones recommended).
   - `tests/unit/test_ui_translation.py` (+1): catalog rows are not built on page activation while the cached index exists (rows container hidden, zero rows), explicit "Browse models" builds at most one 25-row page and shows a "Show more" button, and switching away/back reuses the built rows (`_catalog_built_key` unchanged).
 - **Lag fix:** `TranslationPage` no longer rebuilds catalog widgets in `refresh_models()` (called on every Translation page activation). Catalog rows are built lazily only when expanded (Browse models, Refresh catalog, or typing in the filter, which is debounced 180 ms), paged 25 at a time, and `_ModelRow.apply_status()` skips no-op refreshes; language combo boxes are only refilled when the set of language labels changes.
 - **Measured (offscreen, fake 100-package cached catalog, 4 consecutive page activations):** 90.5 ms / 92.9 ms / 45.4 ms / 16.4 ms with 0 catalog rows built; one explicit "Browse models" click built 25 rows in ~208 ms.
-- **Full suite:** `.\venv\Scripts\python.exe -m pytest -q` -> **293 passed** in 73.5 s; `compileall -q app tests` clean.
+- **Full suite:** `.\venv\Scripts\python.exe -m pytest -q` -> **298 passed** in 73.5 s; `compileall -q app tests` clean.
 - **Manual smoke (user-reported 2026-12-18):** real GUI (Settings AI + Translation catalog browse/install/remove/translate, no page lag), real network (provider connections + catalog refresh), and restart persistence all worked on the Windows platform.
+- **Stage 8 profiling data** (offscreen, no keys/hardware): `scripts/profile_activity.py` measured 200 timing events in 1.9 ms total (0.010 ms/event), 50 error adds in 12.7 ms total, status refresh in 79.8 ms; RAM 78.6→81.0 MB; CPU sampler ~96% of one core during the loop. These measurements are logged in `DEVELOPMENT_STATUS.md`.

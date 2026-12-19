@@ -129,7 +129,7 @@ class MainWindow(QMainWindow):
             "translation": TranslationPage(self._theme, self._bridge, self._stack),
             "history": HistoryPage(self._theme, self._store, self._stack),
             "memory": MemoryPage(self._theme, self._store, self._stack),
-            "activity": ActivityPage(self._theme, self._stack),
+            "activity": ActivityPage(self._theme, self._stack, bridge=self._bridge),
             "settings": SettingsPage(
                 self._theme,
                 self._store,  # Settings shares memory toggle with Memory page
@@ -155,6 +155,7 @@ class MainWindow(QMainWindow):
         voice: VoicePage = self._pages["voice"]  # type: ignore[assignment]
         translation: TranslationPage = self._pages["translation"]  # type: ignore[assignment]
         history: HistoryPage = self._pages["history"]  # type: ignore[assignment]
+        activity: ActivityPage = self._pages["activity"]  # type: ignore[assignment]
         settings: SettingsPage = self._pages["settings"]  # type: ignore[assignment]
 
         chat.voice_mode_requested.connect(self._show_voice_page)
@@ -162,6 +163,17 @@ class MainWindow(QMainWindow):
         history.open_requested.connect(self._open_conversation)
         history.new_conversation_requested.connect(self._new_conversation)
         settings.theme_requested.connect(self._set_theme_mode)
+        settings.timings_visibility_changed.connect(activity.set_timings_visible)
+        settings.settings_changed.connect(self._refresh_activity)
+
+        # Activity page <-> engine
+        self._bridge.timing.connect(activity.on_timing_event)
+        self._bridge.error_occurred.connect(activity.on_error)
+        self._bridge.ai_connections_changed.connect(self._refresh_activity)
+        self._bridge.translation_models_changed.connect(self._refresh_activity)
+        self._bridge.wake_state_changed.connect(self._refresh_activity)
+        timings_setting = self._bridge.get_setting("performance.show_timings")
+        activity.set_timings_visible(True if timings_setting is None else bool(timings_setting))
 
         # Chat page <-> engine
         chat.history_changed.connect(self._bridge.set_history)
@@ -266,6 +278,12 @@ class MainWindow(QMainWindow):
         chat: ChatPage = self._pages["chat"]  # type: ignore[assignment]
         chat.load_conversation(conversation_id)
         self.show_page("chat")
+
+    def _refresh_activity(self, *_args) -> None:
+        """Refresh Activity status after a relevant setting/service change."""
+        activity = self._pages.get("activity")
+        if activity is not None:
+            activity.refresh_status()  # type: ignore[attr-defined]
 
     def _on_speak_replies_changed(self, enabled: bool) -> None:
         # Pre-start the speech worker so the first spoken text reply loads faster.
@@ -405,6 +423,9 @@ def run(argv: list[str] | None = None) -> int:
     theme.apply(app)
 
     # Imported lazily so the UI module itself stays free of AI/audio imports.
+    from app.core.config import configure_cpu_environment
+
+    configure_cpu_environment()
     from app.core.bootstrap import create_assistant
 
     assistant = create_assistant()

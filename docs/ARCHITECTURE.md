@@ -183,8 +183,8 @@ error recovery, no timing measurements.
   TextInputDialog.
 - `pages/` — `chat_page.py`, `voice_page.py` (Stage 3) & `translation_page.py`
   (Stage 3.5) wired to live engines; `history_page.py`, `memory_page.py`,
-  `activity_page.py`, `settings_page.py` (still sample data/placeholders until
-  later stages).
+  `activity_page.py`, `settings_page.py` (Activity uses live timing/error/status
+  events; History/Memory use real SQLite stores; Settings is persistent).
 - `mock_data.py` — in-memory `MockStore` (Stage 6 replaces with SQLite).
 
 ## 5. Streaming speech pipeline (Stage 4)

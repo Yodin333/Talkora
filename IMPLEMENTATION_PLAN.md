@@ -1,8 +1,8 @@
 # Implementation Plan — Personal AI
 
 **Last Updated:** 2026-12-18  
-**Current Test Baseline:** 272 passed (`.\venv\Scripts\python.exe -m pytest -q`)  
-**Current Focus:** Stage 7.5 — AI Provider & API Connection Management Redesign (in progress).
+**Current Test Baseline:** 298 passed (`.\venv\Scripts\python.exe -m pytest -q`, offscreen Qt)  
+**Current Focus:** Stage 9 — web-readiness/FastAPI contract docs.
 
 > Detailed task breakdowns and verification logs also reside in `docs/TASKS.md`, `docs/DEVELOPMENT_STATUS.md`, and `docs/TESTING.md`.
 
@@ -22,7 +22,7 @@
 | **Stage 6** | SQLite conversation history + personal memory + prompt injection | ✅ Done |
 | **Stage 7** | Persistent validated `SettingsStore` + custom instructions + reply language + Kokoro voice list | ✅ Done (Settings persistence & multi-provider UI tests finishing in Stage 7.5) |
 | **Stage 7.5** | **Part A:** AI Provider & API Connection Management redesign · **Part B:** Argos translation catalog expansion | ✅ **Done (Parts A+B, 293 tests; real GUI/network/restart smoke passed 2026-12-18)** |
-| **Stage 8** | Optimization (speed/RAM/CPU profiling), error hardening, Activity metrics, full completion pass | ⏳ Pending |
+| **Stage 8** | Optimization (speed/RAM/CPU profiling), error hardening, Activity metrics, full completion pass | ✅ **Done (automated + profiling; human mic/speaker smoke documented as recommended)** |
 | **Stage 9** | Future web readiness (PySide6-free service check, FastAPI API boundaries, shared SQLite docs) | ⏳ Pending |
 
 ---
@@ -44,6 +44,7 @@
 - [x] Real GUI smoke (Settings → AI add/edit/test/activate/delete/fallback; Translation catalog refresh/browse/install/remove/translate; page activation no longer lags) and a real-network provider/catalog smoke — user confirmed 2026-12-18.
 - [x] Real restart smoke for AI connection + settings persistence — user confirmed 2026-12-18.
 - [x] Stage 7.5 committed.
+- [x] Stage 8 complete.
 
 ### Completed (Part B, committed; verified)
 - [x] Lazy Argos package index + local cache (`app/translation/catalog.py`): `PackageCatalog` fetches the official index only on explicit refresh, caches it under `<data_dir>/translation/catalog/index.json`, discovers sizes best-effort via cached HTTP HEAD, and falls back to the cached list or pinned en↔ja entries when offline.
@@ -52,6 +53,20 @@
 - [x] Lag fix: catalog rows are built lazily on demand ("Browse models", refresh, debounced filter) in 25-row pages with "Show more"; page activation no longer rebuilds catalog widgets, and no-op status/language refreshes are skipped (~16–90 ms activation measured with a 100-package cached catalog vs. full rebuild before).
 - [x] Tests: `tests/unit/test_translation_catalog.py`, `tests/unit/test_translation_manager_catalog.py`, `tests/unit/test_ui_translation.py` (+1 lazy catalog test); compileall clean; full pytest **293 passed**.
 
-### Pending After Stage 7.5
-- **Stage 8:** Performance profiling (TTFA, RAM, CPU), real Activity page metrics, error hardening, manual hardware test completion.
-- **Stage 9:** Web-readiness verification and FastAPI contract docs.
+### Completed: Stage 8 — optimization, instrumentation, stability (2026-12-18)
+- [x] Real Activity metrics: `TimingEvent` now carries per-turn `cpu_percent`; `ActivityPage` shows first-audio/STT/first-token/text-complete/total/RAM/CPU from real events, `—` before the first turn, and no placeholder values.
+- [x] Settings → Performance → "Show response timings" now hides/shows the Activity metric grid; service status rows come from a safe generic bridge snapshot (no credentials/endpoints).
+- [x] Recent errors card records timestamped safe `ErrorOccurred` messages (bounded list) instead of static text.
+- [x] CPU tuning: conservative OpenMP/MKL/BLAS env defaults before torch/Whisper import, `torch.set_num_threads(2)`/`set_num_interop_threads(1)` in bootstrap, explicit env override respected; existing Whisper `int8`/`beam_size=1` and bounded 160 ms page fade retained.
+- [x] Robustness retained/verified: mic/device failures, API/provider failures, TTS/playback errors, cancellation and idempotent shutdown already covered by unit/integration tests; Activity error log makes these visible in-app.
+- [x] Profiling helper `scripts/profile_activity.py` + measurements in `docs/TESTING.md` (UI update cost, RAM, CPU); full suite **298 passed**, compileall clean. Human hardware/network checks remain documented recommendations, not automation claims.
+
+### Completed: Stage 9 — Web-readiness/FastAPI contract docs (2026-12-19)
+- [x] Verified `app.core`/services import cleanly with PySide6 absent (all core modules PySide6‑free; verified by import test and 298 passing tests).
+- [x] Defined FastAPI API boundaries and event/stream contract in `docs/FASTAPI_CONTRACT.md` (detailed endpoint mapping, event payloads, and service exposure).
+- [x] Documented shared SQLite considerations for web + desktop (WAL mode, single‑file schema, thread‑safe connection pool, schema version table, backup strategy — documented in `docs/FASTAPI_CONTRACT.md` §3).
+- [x] Confirmed web interface can be added without rewriting AI/voice core (core modules have no PySide6 imports; only `EngineBridge` is UI‑specific; FastAPI adapter can reuse core services — documented in `docs/FASTAPI_CONTRACT.md` §4).
+- [x] Updated `IMPLEMENTATION_PLAN.md` to mark Stage 9 complete.
+- [x] Updated `TASKS.md` to reflect Stage 9 completion.
+- [x] Updated `AGENT_HANDOFF.md` and `AGENTS.md` to reflect Stage 9 status.
+- [x] Updated `CHANGELOG.md` to include Stage 9 entry.

@@ -74,7 +74,9 @@ class TimingEvent:
 
     Durations are seconds relative to the start of the turn's provider request
     (``None`` when the stage did not happen, e.g. speech on a text-only turn).
-    ``turn_id`` is monotonic across the engine's lifetime.
+    ``ram_mb`` and ``cpu_percent`` are process samples for the same turn;
+    ``cpu_percent`` is an average percentage of one core. ``turn_id`` is
+    monotonic across the engine's lifetime.
     """
 
     turn_id: int
@@ -85,6 +87,7 @@ class TimingEvent:
     first_audio_s: float | None = None
     total_s: float | None = None
     ram_mb: float | None = None
+    cpu_percent: float | None = None
     cancelled: bool = False
 
 

@@ -1,7 +1,7 @@
 # Development Status
 
 **Last updated:** 2026-12-18
-**Current stage:** Stages 0-7 complete; **Stage 7.5 Part A + Part B (AI provider management + translation model catalog) committed / verified (293 tests; real GUI/network/restart smoke passed 2026-12-18)**; next: Stage 8 performance/error-hardening work.
+**Current stage:** Stages 0–7.5 and **Stage 8 (optimization/instrumentation/stability)** complete; full suite **298 passed**, `compileall` clean; next: Stage 9 web-readiness/FastAPI contract docs. Human mic/speaker/room-noise checks remain recommended.
 **Pending user input:** none blocking. Human hardware checks still
 recommended: speak to Voice mode with the real microphone, try the wake word
 with real room noise, compare barge-in on headphones vs laptop speakers, and
@@ -10,7 +10,14 @@ do a real GUI smoke for Settings -> AI provider add/test/activate (see `TESTING.
 language and selectable Kokoro voices. Stage 7.5 Part A adds multi-provider
 saved connections (Online/Local), DPAPI-encrypted API keys, model discovery,
 connection tests, hot-switching and optional single-hop backup fallback.
-Part B will add a browsable/downloadable Argos translation model catalog.
+Part B added a browsable/downloadable Argos translation model catalog.
+
+### Stage 8 — optimization, instrumentation, stability (complete)
+- **Live Activity page:** `ActivityPage` now renders real `TimingEvent` data (first audio, STT, first token, text complete, total, RAM and CPU), starts with `—` before any turn, shows generic service status via `EngineBridge.engine_status_snapshot()`, and records bounded timestamped safe errors. `performance.show_timings` hides/shows the metric grid.
+- **CPU instrumentation:** `ProcessCpuSampler` samples Windows process CPU time without a new dependency; `TimingEvent.cpu_percent` is emitted per turn. `scripts/profile_activity.py` measures UI overhead (0.010 ms/timing event, ~13 ms/50 errors, ~0.4 ms/status refresh, RAM ~79→81 MB, CPU sampler ~96% of one core during the tight offscreen loop).
+- **CPU tuning:** conservative OMP/MKL/BLAS env defaults set before torch/Whisper imports, torch capped to 2 threads + 1 interop thread in bootstrap, explicit env overrides respected; Whisper remains CPU `int8`/`beam_size=1`; bounded 160 ms page fade and no idle animation timers retained.
+- **Robustness/stability:** microphone/device failures, provider/network failures, TTS/playback errors, cancellation and idempotent shutdown remain covered by unit/integration tests; safe errors are now visible on Activity instead of only in chat.
+- **Verification:** `compileall -q app tests scripts` clean; full `pytest -q` **298 passed** (offscreen Qt). Human mic/speaker/room-noise and failure-injection checks are documented in `TESTING.md` and still need the user at the laptop.
 
 ### Stage 7 — Settings & personalization (complete)
 - **SettingsStore** (`app/core/settings.py`): PySide6-free persistent settings backed by `app_settings` SQLite table. 30+ settings with validation, defaults, sections (General, AI, Voice, Performance, Privacy). Thread-safe with in-memory cache, atomic multi-set, JSON import/export, section reset.
@@ -86,11 +93,11 @@ PySide6 desktop UI:
 - Without a key, Voice mode shows a clear ERROR state with “Try again” and the
   app still works (text send shows the error in a bubble).
 
-Still **mock/sample data**: Activity page, and the conversation store for
-non-voice text turns uses in-memory history until Stage 7 settings persistence.
-**History and Memory pages now use real SQLite storage (Stage 6 complete).**
-Persistent settings + mic sensitivity/device controls + saved wake preference
-Stage 7, optimization Stage 8.
+No pages use synthetic data now: **Activity** shows live timing/error/status
+events, **History and Memory** use real SQLite storage, and **Settings** is
+persistent (Stages 6–8 complete). Only the speaker/microphone device selectors
+remain simple placeholders; real room-noise/hardware feel checks are documented
+as manual smoke rather than automated claims.
 
 ## What exists
 
@@ -125,7 +132,7 @@ Stage 7, optimization Stage 8.
 | `app/interface/pages/settings_page.py` | Full Settings UI (Stage 7): 5 sections (General, AI, Voice, Performance, Privacy) all wired to persistent `SettingsStore`; theme, startup page, app language, notifications; AI provider/model/custom, response style, max tokens, custom instructions, reply language; 16 verified Kokoro voices, speed, TTS lang, VAD sensitivity, silence timeout, wake enabled/phrase, mute on start; Whisper model, timing display, debug logging; memory toggle, save conversations, auto-delete, delete all history, mic/wake status, API key note; syncs with `EngineBridge` for live runtime changes |
 | `app/interface/main_window.py` | `MainWindow(theme, store=None, bridge=...)`; starts/stops session entering/leaving Voice page; stops translation speech when leaving Translation page; wires Voice/Settings wake & push-to-talk controls to bridge commands and wake/mic signals back to both pages; toggle-on triggers `bridge.warmup_tts()`; `state_changed` also forwarded to ChatPage; `shutdown()` on close; `run()` builds real engine via lazy bootstrap import |
 | `app/interface/components/` | `ChatComposer` reply-mode toggle “Text only / Text + voice” (default text-only, disabled while busy) with `volume-2` icon; `Sidebar` entry `"translation"` (`languages` icon, `Ctrl+3`), footer updated to offline translation + `v0.1.0 · Stage 3.5 offline translation`; `TopBar` “Chat & voice live” |
-| `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | `styles.py` adds translation panels/progress/notice QSS; `assets/icons/` now 31 SVGs (+`languages`, `arrow-left-right`, `download`); History/Memory/Activity still sample data |
+| `app/interface/themes/`, `icons.py`, `mock_data.py`, other pages | `styles.py` adds translation panels/progress/notice QSS; `assets/icons/` now 31 SVGs (+`languages`, `arrow-left-right`, `download`); History/Memory use real stores and Activity uses live timing/error/status events |
 | `tests/unit/` | `test_config.py` (7), `test_ai_provider.py` (9), `test_voice_input.py` (10), `test_tts_manager.py` (6), `test_speech_to_text.py` (5), `test_assistant.py` (37), `test_ui_smoke.py` (37), `test_translation_language_detector.py` (26), `test_translation_translator.py` (23), `test_translation_manager.py` (33), `test_ui_translation.py` (17), `test_wake_word.py` (12), `test_assistant_wake.py` (11) — storage integration covered by UI/integration tests |
 | `tests/integration/` | `test_ui_engine_integration.py` (14: 6 chat/voice + 6 translation/preemption + 1 Stage 5 wake UI path + 1 Stage 6 storage path) — real MainWindow + EngineBridge + Assistant + TranslationManager with fakes |
 | `.env` | Local only (git-ignored, never committed). Do not copy secrets from the prototypes or print/log their values; only `.env.example` is tracked |
@@ -251,9 +258,11 @@ Stage 7, optimization Stage 8.
   asks for short Japanese-default replies and the model switches to English
   when the user does (verified live for Japanese and English; Nepali not yet
   tested live).
-- **Chat/history/memory still in-memory:** conversations reset on exit; History,
-  Memory, Activity pages still show Stage 2 sample data. Settings controls other
-  than theme/memory toggle/delete history remain placeholders (Stage 7).
+- **No pages use synthetic data now:** Activity shows live timing/error/status
+  events, History and Memory use real SQLite storage, and Settings is persistent
+  (Stages 6–8 complete). Only the speaker/microphone device selectors remain
+  simple placeholders; real room-noise/hardware feel checks are documented as
+  manual smoke rather than automated claims.
 - **Theme switch cost** ~0.7 s (whole-app QSS re-polish), unchanged.
 - **Offscreen Qt** has no system fonts here — visual checks need `windows`
   platform; UI tests assert state only.
@@ -263,9 +272,8 @@ Stage 7, optimization Stage 8.
 
 ## What is NOT started
 
-Stage 6 SQLite memory/history (conversation store, memory CRUD, history page
-wiring), Stage 7 persistent settings (incl. devices, voice, speed, VAD
-sensitivity, saved wake toggle/phrase), Stage 7.5 providers & translation
-catalog, Stage 8 optimization/stability hardening, Stage 9 web-readiness/API
-boundary docs. Wake word, streaming pipeline, offline translation and reply
-modes are implemented (Stages 3–5 above).
+Stage 9 web-readiness verification and FastAPI contract docs. Wake word,
+streaming pipeline, offline translation and reply modes are implemented
+(Stages 3–5). Stages 6–8 are complete; human mic/speaker/room-noise and
+failure-injection checks remain recommended manual smoke tasks (see
+`docs/TESTING.md`).mented (Stages 3–5 above).

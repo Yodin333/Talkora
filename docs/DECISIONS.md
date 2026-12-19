@@ -622,6 +622,19 @@ Scope added after Stage 4 review (2026-12-18); Stage 5 (wake word) and Stage 6
   speaker playback can be picked up by the mic on open speakers (headphones
   recommended; same caveat as barge-in D-019).
 
+## D-030 - Stage 8 optimization, instrumentation, stability (2026-12-18)
+
+**Date:** 2026-12-18 · **Status:** Accepted
+
+**Scope:** Optimization, instrumentation and stability hardening (on top of Stages 0–7.5).
+
+**Decisions:**
+- **Activity page live metrics:** Activity page renders real `TimingEvent` data (first audio, STT, first token, text complete, total, RAM and per-turn CPU) with `—` before the first turn; no demo/sample values.
+- **Performance visibility toggle:** `performance.show_timings` controls metric visibility; `EngineBridge.engine_status_snapshot()` supplies generic service status without exposing credentials, endpoints or engine library names.
+- **CPU-first tuning:** Conservative OpenMP/MKL/BLAS env defaults (`configure_cpu_environment()`) set before model imports; `torch.set_num_threads(2)` + one interop thread in bootstrap; explicit env overrides still win; Whisper stays CPU `int8`/`beam_size=1`; bounded 160 ms page fade and no idle animation timers retained.
+- **Robustness/stability:** Microphone/device, provider/network, TTS/playback, cancellation and idempotent shutdown paths retained by existing tests; safe errors now visible on Activity instead of only in chat.
+- **Verification:** `compileall -q app tests scripts` clean; full `pytest -q` **298 passed** (offscreen Qt). Human mic/speaker/room-noise checks documented in `TESTING.md` remain recommended, not automated claims.
+
 ## D-029 - Stage 6 memory: SQLite conversation history + personal memory, unified store interface
 
 **Date:** 2026-12-18 · **Status:** Accepted

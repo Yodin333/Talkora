@@ -6,6 +6,20 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added / Changed - 2026-12-18 (Stage 8 — optimization, instrumentation, stability)
+
+- **Activity page live metrics:** replaced demo/sample values with real `TimingEvent` data (first audio, STT, first token, text complete, total, RAM and per-turn CPU) and timestamped safe error log.
+- **Settings → Performance visibility toggle:** `performance.show_timings` now hides/shows the Activity metric grid; service status comes from a generic bridge snapshot with no credentials/endpoints exposed.
+- **Recent errors card:** bounded timestamped safe error log replaces static text.
+- **CPU tuning:** conservative OpenMP/MKL/BLAS env defaults (`configure_cpu_environment()`) set before model imports; `torch.set_num_threads(2)` + one interop thread in bootstrap; explicit env overrides respected; Whisper stays `int8`/`beam_size=1`; bounded 160 ms page fade retained.
+- **Robustness/stability:** microphone/device, provider/network, TTS/playback, cancellation and idempotent shutdown paths retained by existing tests; safe errors now visible in-app.
+- **Profiling helper:** `scripts/profile_activity.py` measures UI overhead (0.010 ms/timing event, ~13 ms/50 errors, ~0.4 ms/status refresh, RAM ~79→81 MB, CPU sampler ~96% of one core during tight offscreen loop).
+- **Full suite:** pytest **298 passed**, compileall clean.
+
+### Added / Changed - 2026-12-19 (Stage 9 — web-readiness/FastAPI contract docs)
+
+- **FASTAPI contract doc created**: `docs/FASTAPI_CONTRACT.md` defines API boundaries, event/stream contract (mapping Qt signals to HTTP/SSE endpoints), SQLite considerations (WAL mode, single‑file schema, thread‑safe connection pool, migration table, backup strategy), and guidance for adding a web interface without rewriting the AI/voice core (core modules are PySide6‑free; only `EngineBridge` is UI‑specific).
+
 ### Added / Changed - 2026-12-18 (Stage 7.5 Part B - translation model catalog)
 
 - **Argos package catalog:** added `app/translation/catalog.py` for lazy official Argos index fetch + local cache (`translation/catalog/index.json`) with best-effort package size discovery (HTTP HEAD) and offline pinned en<->ja fallback when refresh is unavailable.

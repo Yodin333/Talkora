@@ -1,14 +1,14 @@
 # Agent Handoff ? Personal AI
 
-**Last Updated:** 2026-12-18  
+**Last Updated:** 2026-12-19  
 **Git Branch:** `main` (HEAD is the Stage 7.5 commit; Parts A+B committed, clean working tree)  
-**Test Status:** 293 passed (`.\venv\Scripts\python.exe -m pytest -q`, `$env:QT_QPA_PLATFORM='offscreen'`)
+**Test Status:** 298 passed (`.\venv\Scripts\python.exe -m pytest -q`, `$env:QT_QPA_PLATFORM='offscreen'`)
 
 ---
 
 ## 1. Current State
 
-Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Part B (translation model catalog / broader translation support)** are committed, verified by automated tests and real GUI/network/restart smoke (2026-12-18).
+Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Part B (translation model catalog / broader translation support)** are committed and verified. **Stage 8 (optimization/instrumentation/stability)** is implemented and verified by 298 tests; human microphone/speaker checks remain documented recommendations. **Stage 9 (web-readiness/FastAPI contract docs) is complete** — `docs/FASTAPI_CONTRACT.md` defines API boundaries, event/stream contract, SQLite considerations, and confirms the web interface can reuse the PySide6‑free core without rewriting AI/voice logic.
 
 ### What is implemented
 - **Provider core:** `ChatProvider` extended with capabilities/model discovery/test/close (`app/ai/providers/base.py`); shared HTTP/SSE/error-redaction helpers (`http_utils.py`); provider catalog split into Online/Local (`catalog.py`); OpenAI-compatible `httpx` adapter with SSE streaming + `/models` + test (`openai_compatible_provider.py`); Ollama adapter (`ollama_provider.py`); Google Gemini native adapter (`gemini_provider.py`); Cohere v2 adapter (`cohere_provider.py`); Cloudflare Workers AI adapter (`cloudflare_provider.py`); factory (`factory.py`).
@@ -40,8 +40,13 @@ Stage 7.5 **Part A (AI Provider & API Connection Management Redesign)** and **Pa
 - [x] Real network smoke for provider connections and catalog refresh (user confirmed working 2026-12-18).
 - [x] Real restart smoke for provider connection persistence/settings (user confirmed working 2026-12-18).
 
+### Stage 8 (implemented, verified 2026-12-18)
+- [x] Activity page now uses real `TimingEvent` values (first audio, STT, first token, text complete, total, RAM and per-turn CPU), shows `—` before the first turn, and lists timestamped safe errors. `performance.show_timings` hides/shows the metric grid; status rows use a generic bridge snapshot with no credentials/endpoints.
+- [x] CPU tuning: conservative OpenMP/MKL/BLAS thread defaults set before model imports, torch capped to 2 threads + 1 interop thread, explicit env values respected; Whisper `int8`/`beam_size=1` and bounded 160 ms fade retained.
+- [x] Profiling helper `scripts/profile_activity.py` (offscreen, no keys/hardware) plus existing real smoke timings in `docs/TESTING.md`; full suite **298 passed** and compileall clean.
+- [ ] Human mic/speaker/room-noise and failure-injection smoke (disconnect mic, offline reply, kill speech worker) still require the user at the laptop; see `docs/TESTING.md`.
+
 ### Later stages
-- [ ] Stage 8: performance profiling, real Activity metrics, robustness/error hardening, full completion pass.
 - [ ] Stage 9: web-readiness/FastAPI contract docs.
 
 ## 3. Critical Gotchas

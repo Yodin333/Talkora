@@ -1,7 +1,7 @@
 # Handoff — Personal AI
 
 **Date:** 2026-12-18
-**Session covered:** Personal memory prompt injection fix (on top of Stages 0–7)
+**Session covered:** Stage 8 optimization, instrumentation and stability hardening (on top of Stages 0–7.5)
 **Repository:** `C:\Users\user\Desktop\AI assistent` (Git, branch `main`)
 
 ## TL;DR for the next agent (Stages 0–5 baseline)
@@ -56,8 +56,8 @@ into the real microphone in the GUI (including wake-word room-noise false
 activations), real audible playback, and the barge-in/speaker-vs-headphones
 echo comparison. Record results in `docs/TESTING.md` and update `TASKS.md` /
 `DEVELOPMENT_STATUS.md`.
-**Next stage: Stage 6 — Memory (SQLite conversations/history + personal
-memory).**
+**Next stage: Stage 9 — Future web readiness (PySide6-free service check +
+FastAPI contract docs).** Stage 8 is complete; see the Stage 8 section below.
 
 **Roadmap additions (2026-12-18, D-027):** Stage 7 adds custom
 instructions/reply language + verified selectable Kokoro voices with previews.
@@ -610,6 +610,18 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - **Kokoro voice list** hardcoded to 16 verified voices from the actual model (5 `jf_*` Japanese, 11 `af_*` English). Stage 7.5 will make this dynamic via model inspection.
 - **Device selectors** are placeholders (only "Default" listed). Real device enumeration will be added in Stage 7.5/8.
 - **Privacy page wake toggle** mirrors Voice page toggle — both update the same setting via `EngineBridge`.
+
+## What was built in Stage 8 (Optimization, testing, stability)
+
+- **`app/core/timing.py`:** added `ProcessCpuSampler` (Windows `GetProcessTimes`, `psutil` fallback, no new dependency) and kept optional RAM sampling. `TimingEvent.cpu_percent` is an average percentage of one core for the turn.
+- **`app/core/events.py` / `app/core/assistant.py`:** every streaming turn now samples CPU at start/end and emits it with the existing timing event; no engine strings leak into the Qt layer.
+- **`app/interface/pages/activity_page.py`:** replaced demo values with live metric cards (`—` until the first turn), timestamped safe errors and generic service status. `performance.show_timings` hides/shows the cards; `EngineBridge.engine_status_snapshot()` supplies non-secret status only.
+- **`app/interface/main_window.py` / `settings_page.py`:** bridge `timing`/`error_occurred`/service signals wire into Activity; settings emits `timings_visibility_changed` and `settings_changed`.
+- **`app/core/config.py` / `bootstrap.py` / `main.py`:** conservative OMP/MKL/BLAS thread defaults before model imports; `torch.set_num_threads(2)` and one interop thread at startup; explicit env overrides still win. Whisper stays `int8`/`beam_size=1`; page fade stays 160 ms.
+- **`scripts/profile_activity.py`:** offscreen/no-key UI profiler for 200 timing events, 50 errors and status refreshes; results recorded in `docs/TESTING.md`.
+- **Tests:** `tests/unit/test_timing.py` (5 new), activity/setting smoke updates; `compileall -q app tests scripts` clean and full suite **298 passed**. Human mic/speaker/room-noise and failure-injection smoke remain recommended.
+
+**Stage 8 gotchas:** `EngineBridge.get_setting()` has no default argument; use `None` → default in callers. Qt `isVisible()` is false for a hidden parent page, so tests use `isHidden()` for explicit visibility toggles. `ProcessCpuSampler` needs `GetProcessTimes` argtypes set on 64-bit Windows or it returns `None`.
 
 ## Open questions / notes for the user
 

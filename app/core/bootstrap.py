@@ -20,6 +20,11 @@ import os
 from pathlib import Path
 from typing import Callable, Sequence
 
+from .config import configure_cpu_environment
+
+# Must happen before torch/Whisper/kokoro-related modules are imported.
+configure_cpu_environment()
+
 from app.ai.service import ActiveConnectionManager, UnifiedAIService
 from app.core.ai_connections import AIConnectionService
 from app.core.settings import create_settings_store
@@ -42,6 +47,22 @@ from .assistant import Assistant
 from .config import get_paths, load_env
 
 
+def _apply_torch_thread_limit() -> None:
+    """Cap torch worker threads; safe to call even without torch installed."""
+    try:
+        import torch  # type: ignore
+
+        threads = int(os.environ.get("PERSONAL_AI_TORCH_THREADS", "2"))
+        torch.set_num_threads(max(1, threads))
+        try:
+            torch.set_num_interop_threads(1)
+        except Exception:
+            # Interop threads can only be configured before parallel work starts.
+            pass
+    except Exception:
+        pass
+
+
 def create_assistant(
     history_provider: Callable[[], Sequence[dict]] | None = None,
     *,
@@ -51,6 +72,7 @@ def create_assistant(
     """Create the production Assistant with real engines."""
     paths = get_paths(data_dir=data_dir).ensure()
     load_env(env_file if env_file is not None else paths.env_file)
+    _apply_torch_thread_limit()
 
     # Stage 6: SQLite database + history/memory stores
     db = create_database(paths)

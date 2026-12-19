@@ -19,6 +19,24 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_NAME = "PersonalAI"
 DATA_DIR_ENV_VAR = "PERSONAL_AI_DATA_DIR"
 
+# CPU-first tuning: limit BLAS/OpenMP worker pools before torch/Whisper import
+# so model loading never saturates every logical core on the 8 GB target.
+CPU_THREAD_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ("OMP_NUM_THREADS", "2"),
+    ("MKL_NUM_THREADS", "2"),
+    ("NUMEXPR_NUM_THREADS", "2"),
+    ("OPENBLAS_NUM_THREADS", "2"),
+    ("VECLIB_MAXIMUM_THREADS", "2"),
+    ("PERSONAL_AI_TORCH_THREADS", "2"),
+)
+
+
+def configure_cpu_environment() -> None:
+    """Set conservative CPU thread defaults without overriding explicit values."""
+    for name, default in CPU_THREAD_ENV_DEFAULTS:
+        if not os.environ.get(name, "").strip():
+            os.environ[name] = default
+
 
 def default_data_dir() -> Path:
     """Return the per-user data directory.
