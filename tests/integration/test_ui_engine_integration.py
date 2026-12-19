@@ -333,9 +333,11 @@ def test_voice_turn_end_to_end_through_ui(make_stack):
     stack.playback.finish()
     assert stack.pump_until(lambda: voice.state == "listening" and not stack.tts.paths[0].exists())
 
-    # Leaving Voice mode stops the session and releases the microphone.
+    # Leaving Voice mode no longer stops the session; it stays alive so in-progress
+    # TTS is not cut off when switching pages.
     window.show_page("chat", animate=False)
-    assert stack.pump_until(lambda: voice.state == "idle" and not stack.mic.active)
+    QApplication.processEvents()
+    assert stack.mic.active
     assert chat._entries[1][0].content == "やあ、元気だよ。"
 
 

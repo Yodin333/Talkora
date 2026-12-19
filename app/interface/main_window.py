@@ -249,9 +249,10 @@ class MainWindow(QMainWindow):
         if changed:
             self._stack.setCurrentWidget(page)
         if changed and key != previous:
-            # The voice session lives only while the Voice mode page is open.
-            if previous == "voice":
-                self._bridge.stop_session()
+            # Keep the voice session alive across navigation so in-progress TTS
+            # replies are not cut off when the user switches pages. The session
+            # is started when Voice is opened and stopped explicitly by the user
+            # (or on app shutdown).
             if key == "voice":
                 self._bridge.start_session()
             # Translation speech is click-only and must never keep playing on

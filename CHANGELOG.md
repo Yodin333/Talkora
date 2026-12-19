@@ -4,6 +4,22 @@ All notable changes to Personal AI are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## 2026-12-19
+
+### Fixed
+- Voice mode no longer stops the active voice session when navigating away from
+  the Voice page. In-progress TTS replies continue playing across page switches;
+  the session/mic lifecycle remains controlled by assistant state (wake/mute/PTT
+  and explicit shutdown).
+
+### Added
+- Settings > Voice: custom wake phrase management (Add/Edit/Delete). Custom
+  phrases are persisted as `voice.custom_wake_phrases` records and merged into
+  wake phrase selectors. Built-in openWakeWord phrases remain fixed.
+- `voice.wake_phrase` validation now accepts custom keys; `OpenWakeWordEngine`
+  can resolve custom phrase catalog entries (custom phrases require a matching
+  `<key>.onnx` model file in the wakeword models directory; no in-app training).
+
 ## [Unreleased]
 
 ### Added / Changed - 2026-12-18 (Stage 8 — optimization, instrumentation, stability)

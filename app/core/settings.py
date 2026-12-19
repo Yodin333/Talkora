@@ -75,7 +75,15 @@ SPEC_SILENCE_TIMEOUT_MS = SettingSpec("voice.silence_timeout_ms", 800,
 SPEC_WAKE_ENABLED = SettingSpec("voice.wake_enabled", True,
     lambda v: isinstance(v, bool), "Enable wake word listening")
 SPEC_WAKE_PHRASE = SettingSpec("voice.wake_phrase", "hey_jarvis",
-    lambda v: v in ("hey_jarvis", "alexa", "hey_mycroft", "hey_rhasspy"), "Wake phrase key")
+    lambda v: isinstance(v, str) and bool(v.strip()), "Wake phrase key")
+SPEC_CUSTOM_WAKE_PHRASES = SettingSpec("voice.custom_wake_phrases", [],
+    lambda v: isinstance(v, list) and all(
+        isinstance(item, dict)
+        and isinstance(item.get("key"), str) and bool(item["key"].strip())
+        and isinstance(item.get("label"), str) and bool(item["label"].strip())
+        and isinstance(item.get("model_file", ""), str)
+        for item in v
+    ), "Custom wake phrase entries [{key,label,model_file}]")
 SPEC_MUTE_ON_START = SettingSpec("voice.mute_on_start", False,
     lambda v: isinstance(v, bool), "Start with microphone muted")
 
@@ -103,7 +111,7 @@ ALL_SPECS = [
     SPEC_CUSTOM_INSTRUCTIONS, SPEC_REPLY_LANGUAGE,
     SPEC_MIC_DEVICE, SPEC_SPEAKER_DEVICE, SPEC_TTS_VOICE, SPEC_TTS_SPEED,
     SPEC_TTS_LANG, SPEC_VAD_SENSITIVITY, SPEC_SILENCE_TIMEOUT_MS,
-    SPEC_WAKE_ENABLED, SPEC_WAKE_PHRASE, SPEC_MUTE_ON_START,
+    SPEC_WAKE_ENABLED, SPEC_WAKE_PHRASE, SPEC_CUSTOM_WAKE_PHRASES, SPEC_MUTE_ON_START,
     SPEC_WHISPER_MODEL, SPEC_SHOW_TIMINGS, SPEC_DEBUG_LOGGING,
     SPEC_MEMORY_ENABLED, SPEC_SAVE_CONVERSATIONS, SPEC_AUTO_DELETE_DAYS,
 ]

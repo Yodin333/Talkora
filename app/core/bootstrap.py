@@ -41,7 +41,7 @@ from app.voice.audio_manager import AudioManager
 from app.voice.speech_to_text import SpeechToText
 from app.voice.text_to_speech import TTSManager
 from app.voice.vad import SileroVadModel
-from app.voice.wake_word import DEFAULT_WAKE_PHRASE, OpenWakeWordEngine
+from app.voice.wake_word import DEFAULT_WAKE_PHRASE, OpenWakeWordEngine, parse_custom_wake_phrases
 
 from .assistant import Assistant
 from .config import get_paths, load_env
@@ -95,7 +95,12 @@ def create_assistant(
 
     audio = AudioManager()
     tts = TTSManager(paths.audio_cache_dir)
-    wake = OpenWakeWordEngine(paths.wakeword_models_dir, phrase=DEFAULT_WAKE_PHRASE)
+    custom_wake_phrases = parse_custom_wake_phrases(settings_store.get("voice.custom_wake_phrases"))
+    wake = OpenWakeWordEngine(
+        paths.wakeword_models_dir,
+        phrase=settings_store.get("voice.wake_phrase") or DEFAULT_WAKE_PHRASE,
+        custom_phrases=custom_wake_phrases,
+    )
 
     # Read voice settings for Assistant constructor
     voice = settings_store.get("voice.tts_voice")

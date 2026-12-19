@@ -104,6 +104,33 @@ def test_wake_phrase_catalog_and_fallback():
     assert get_wake_phrase("").key == "hey_jarvis"
 
 
+def test_custom_wake_phrase_parsing_and_selection(tmp_path, monkeypatch):
+    from app.voice.wake_word import parse_custom_wake_phrases, wake_phrase_choices
+
+    custom = parse_custom_wake_phrases([
+        {"key": "hey_computer", "label": "Hey Computer", "model_file": "hey_computer.onnx"},
+        {"key": "alexa", "label": "Duplicate built-in", "model_file": "x.onnx"},  # ignored
+        {"key": "", "label": "Bad", "model_file": "bad.onnx"},  # ignored
+        "not-a-dict",
+    ])
+    assert [p.key for p in custom] == ["hey_computer"]
+    assert custom[0].label == "Hey Computer"
+
+    choices = wake_phrase_choices(custom)
+    assert ("hey_computer", "Hey Computer") in choices
+    assert choices.count(("alexa", "Alexa")) == 1
+
+    # Engine can select a custom phrase and resolves its label.
+    engine, _downloader, loader_calls, models = make_engine(tmp_path, monkeypatch, custom_phrases=custom)
+    engine.set_phrase("hey_computer")
+    assert engine.phrase_key == "hey_computer"
+    # Model file will be requested for the custom phrase when loading.
+    # We can't fully load without the file existing; ensure_ready will attempt download via fake downloader.
+    engine.ensure_ready()
+    assert engine.is_ready is True
+    assert loader_calls[-1][0] == "hey_computer.onnx"
+
+
 def test_engine_defaults_to_hey_jarvis_and_requires_16k(tmp_path):
     engine = OpenWakeWordEngine(tmp_path)
     assert engine.phrase_key == "hey_jarvis"

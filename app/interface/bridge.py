@@ -262,9 +262,17 @@ class EngineBridge(QObject):
     def translation_max_chars() -> int:
         return MAX_TEXT_CHARS
 
-    @staticmethod
-    def wake_phrase_choices() -> tuple[tuple[str, str], ...]:
-        return wake_phrase_choices()
+    def wake_phrase_choices(self) -> tuple[tuple[str, str], ...]:
+        from app.voice.wake_word import parse_custom_wake_phrases, wake_phrase_choices as _choices
+
+        custom = ()
+        store = self._settings_store
+        if store is not None:
+            try:
+                custom = parse_custom_wake_phrases(store.get("voice.custom_wake_phrases"))
+            except Exception:
+                custom = ()
+        return _choices(custom)
 
     # ------------------------------------------------------------- storage (Stage 6)
     def history_store(self) -> HistoryStore | None:
@@ -632,6 +640,12 @@ class EngineBridge(QObject):
 
     def set_wake_phrase(self, phrase: str) -> None:
         self._assistant.set_wake_phrase(str(phrase))
+
+    def set_custom_wake_phrases(self, phrases: list[dict]) -> None:
+        """Update the engine's custom wake-phrase catalog (add/edit/delete)."""
+        setter = getattr(self._assistant, "set_custom_wake_phrases", None)
+        if callable(setter):
+            setter(phrases)
 
     def push_to_talk(self) -> None:
         self._assistant.push_to_talk()

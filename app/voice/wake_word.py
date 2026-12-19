@@ -75,16 +75,63 @@ _EMBEDDING_FILE = "embedding_model.onnx"
 _FRAME_SAMPLES = 1280
 
 
-def get_wake_phrase(key: str | None) -> WakePhrase:
-    """Return the catalog entry for *key*, falling back to the default."""
+def get_wake_phrase(
+    key: str | None,
+    custom_phrases: Sequence[WakePhrase] | None = None,
+) -> WakePhrase:
+    """Return the catalog entry for *key*, falling back to the default.
+
+    ``custom_phrases`` (if provided) are checked after the built-in catalog,
+    allowing user-defined wake phrases persisted in settings.
+    """
     if key in _PHRASES_BY_KEY:
         return _PHRASES_BY_KEY[key]  # type: ignore[index]
+    if custom_phrases:
+        for phrase in custom_phrases:
+            if phrase.key == key:
+                return phrase
     return _PHRASES_BY_KEY[DEFAULT_WAKE_PHRASE]
 
 
-def wake_phrase_choices() -> tuple[tuple[str, str], ...]:
-    """Return ``(key, label)`` pairs for UI selectors."""
-    return tuple((phrase.key, phrase.label) for phrase in WAKE_PHRASES)
+def wake_phrase_choices(
+    custom_phrases: Sequence[WakePhrase] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """Return ``(key, label)`` pairs for UI selectors (built-ins + custom)."""
+    choices = [(phrase.key, phrase.label) for phrase in WAKE_PHRASES]
+    if custom_phrases:
+        built_in_keys = {phrase.key for phrase in WAKE_PHRASES}
+        for phrase in custom_phrases:
+            if phrase.key not in built_in_keys:
+                choices.append((phrase.key, phrase.label))
+    return tuple(choices)
+
+
+def parse_custom_wake_phrases(raw: Any) -> tuple[WakePhrase, ...]:
+    """Parse persisted custom wake phrase records into ``WakePhrase`` objects.
+
+    Invalid/unknown-shape entries are ignored so a bad setting cannot break
+    the engine or the UI.
+    """
+    if not isinstance(raw, list):
+        return ()
+    result: list[WakePhrase] = []
+    seen: set[str] = {phrase.key for phrase in WAKE_PHRASES}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key", "")).strip()
+        label = str(item.get("label", "")).strip()
+        model_file = str(item.get("model_file", "")).strip()
+        if not key or not label or key in seen:
+            continue
+        if not model_file:
+            # Custom phrases without a local ONNX filename cannot be loaded by
+            # openWakeWord's built-in downloader; keep the record but mark it as
+            # requiring a user-provided model file.
+            model_file = f"{key}.onnx"
+        result.append(WakePhrase(key=key, label=label, file=model_file))
+        seen.add(key)
+    return tuple(result)
 
 
 @dataclass(frozen=True)
@@ -161,11 +208,13 @@ class OpenWakeWordEngine:
         cooldown_s: float = 1.5,
         downloader: Callable[[str, Path], None] | None = None,
         sample_rate: int = SAMPLE_RATE,
+        custom_phrases: Sequence[WakePhrase] | None = None,
     ) -> None:
         if sample_rate != SAMPLE_RATE:
             raise ValueError("openWakeWord expects 16 kHz input audio.")
         self._models_dir = Path(models_dir)
-        self._phrase_key = get_wake_phrase(phrase).key
+        self._custom_phrases: tuple[WakePhrase, ...] = tuple(custom_phrases or ())
+        self._phrase_key = get_wake_phrase(phrase, self._custom_phrases).key
         self._threshold = float(threshold)
         self._patience_frames = max(1, int(patience_frames))
         self._cooldown_s = max(0.0, float(cooldown_s))
@@ -205,6 +254,24 @@ class OpenWakeWordEngine:
         self._last_score = 0.0
 
     # -------------------------------------------------------------- loading
+    def _all_phrases(self) -> tuple[WakePhrase, ...]:
+        # Built-ins take precedence; custom phrases extend the catalog.
+        seen = {p.key for p in WAKE_PHRASES}
+        merged = list(WAKE_PHRASES)
+        for phrase in self._custom_phrases:
+            if phrase.key not in seen:
+                merged.append(phrase)
+                seen.add(phrase.key)
+        return tuple(merged)
+
+    def _resolve_phrase(self, key: str | None) -> WakePhrase:
+        if key in _PHRASES_BY_KEY:
+            return _PHRASES_BY_KEY[key]  # type: ignore[index]
+        for phrase in self._custom_phrases:
+            if phrase.key == key:
+                return phrase
+        return _PHRASES_BY_KEY[DEFAULT_WAKE_PHRASE]
+
     def _ensure_file(self, filename: str) -> Path:
         path = self._models_dir / filename
         if path.is_file() and path.stat().st_size >= 1024:
@@ -224,10 +291,23 @@ class OpenWakeWordEngine:
             )
         return path
 
+    def set_custom_phrases(self, phrases: Sequence[WakePhrase] | None) -> None:
+        """Replace the custom phrase catalog (keeps built-ins)."""
+        with self._lock:
+            self._custom_phrases = tuple(phrases or ())
+            # If the active phrase was removed, fall back safely.
+            resolved = self._resolve_phrase(self._phrase_key)
+            if resolved.key != self._phrase_key:
+                self._phrase_key = resolved.key
+                self._model = None
+                self._model_name = ""
+                self._loaded_phrase = None
+                self._reset_detection_state()
+
     def ensure_ready(self) -> None:
         """Download (once) and load the models for the selected phrase."""
         with self._lock:
-            phrase = get_wake_phrase(self._phrase_key)
+            phrase = self._resolve_phrase(self._phrase_key)
             if self._model is not None and self._loaded_phrase == phrase.key:
                 return
             self._model = None
@@ -267,7 +347,7 @@ class OpenWakeWordEngine:
         )
 
     def set_phrase(self, phrase_key: str) -> None:
-        phrase = get_wake_phrase(phrase_key)
+        phrase = self._resolve_phrase(phrase_key)
         with self._lock:
             if phrase.key == self._phrase_key:
                 return
@@ -343,7 +423,7 @@ class OpenWakeWordEngine:
         if now < self._cooldown_until:
             return None
         self._cooldown_until = now + self._cooldown_s
-        phrase = get_wake_phrase(self._phrase_key)
+        phrase = self._resolve_phrase(self._phrase_key)
         return WakeDetection(phrase=phrase.label, score=score)
 
     def reset(self) -> None:

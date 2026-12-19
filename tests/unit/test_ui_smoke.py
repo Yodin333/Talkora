@@ -633,7 +633,8 @@ def test_chat_voice_utterance_and_reply_share_timeline(window, qt_app, fake_assi
     window.voice_page()._chat_btn.click()
     qt_app.processEvents()
     assert window.current_page_key() == "chat"
-    assert fake_assistant.named("stop_session") == [("stop_session",)]
+    # Navigating away from voice no longer stops the session (keeps TTS alive).
+    assert fake_assistant.named("stop_session") == []
     assert len(chat._entries) == 2
 
 
@@ -645,13 +646,14 @@ def test_chat_voice_mode_button_opens_voice_page(window, qt_app, fake_assistant)
     window.voice_page()._chat_btn.click()
     qt_app.processEvents()
     assert window.current_page_key() == "chat"
-    assert fake_assistant.named("stop_session") == [("stop_session",)]
+    # Navigating away keeps the voice session alive so in-progress TTS is not cut off.
+    assert fake_assistant.named("stop_session") == []
     # Switching between non-voice pages never starts/stops the session.
     window.show_page("history", animate=False)
     window.show_page("settings", animate=False)
     qt_app.processEvents()
     assert len(fake_assistant.named("start_session")) == 1
-    assert len(fake_assistant.named("stop_session")) == 1
+    assert len(fake_assistant.named("stop_session")) == 0
 
 
 def test_composer_reply_mode_toggle_and_tts_warmup(window, qt_app, fake_assistant):
